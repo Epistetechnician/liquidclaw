@@ -379,7 +379,11 @@ fn build_ws2_runtime_status_lines(payload: &Ws2RuntimeStatusPayload) -> Vec<Stri
     let (icon, color, state) = ws2_state_style(&payload.state);
     let mut headline = format!("  {color}{icon} {stage}: {state}\x1b[0m");
 
-    if let Some(intent) = payload.intent.as_ref().filter(|value| !value.trim().is_empty()) {
+    if let Some(intent) = payload
+        .intent
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
         headline.push_str(&format!(" \x1b[90m({intent})\x1b[0m"));
     }
     lines.push(headline);
@@ -392,7 +396,11 @@ fn build_ws2_runtime_status_lines(payload: &Ws2RuntimeStatusPayload) -> Vec<Stri
         ));
     }
 
-    if let Some(detail) = payload.detail.as_ref().filter(|value| !value.trim().is_empty()) {
+    if let Some(detail) = payload
+        .detail
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
         lines.push(format!(
             "    \x1b[90m{}\x1b[0m",
             truncate_for_preview(detail, CLI_STATUS_MAX)

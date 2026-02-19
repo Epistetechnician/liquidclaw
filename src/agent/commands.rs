@@ -702,8 +702,14 @@ mod tests {
     #[test]
     fn test_command_alias_canonicalization() {
         assert_eq!(canonicalize_system_command_name("/pos"), "positions");
-        assert_eq!(canonicalize_system_command_name("pause_agent"), "pause-agent");
-        assert_eq!(canonicalize_system_command_name("/verify-receipt"), "verify");
+        assert_eq!(
+            canonicalize_system_command_name("pause_agent"),
+            "pause-agent"
+        );
+        assert_eq!(
+            canonicalize_system_command_name("/verify-receipt"),
+            "verify"
+        );
         assert_eq!(canonicalize_system_command_name("receipt"), "receipts");
     }
 

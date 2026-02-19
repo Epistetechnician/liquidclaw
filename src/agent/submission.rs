@@ -22,9 +22,7 @@ fn canonical_system_command(token_lower: &str) -> Option<&'static str> {
         "/funding" | "/fund" | "/funds" => Some("funding"),
         "/vault" | "/wallet-vault" => Some("vault"),
         "/risk" | "/riskbook" => Some("risk"),
-        "/pause-agent" | "/pause_agent" | "/pauseagent" | "/agent-pause" => {
-            Some("pause-agent")
-        }
+        "/pause-agent" | "/pause_agent" | "/pauseagent" | "/agent-pause" => Some("pause-agent"),
         "/resume-agent" | "/resume_agent" | "/resumeagent" | "/agent-resume" => {
             Some("resume-agent")
         }
