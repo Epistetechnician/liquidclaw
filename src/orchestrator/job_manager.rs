@@ -143,8 +143,9 @@ pub struct CompletionResult {
 /// system a malicious actor could swap a symlink after validation. This is
 /// acceptable in LiquidClaw's single-tenant design where the user controls
 /// the filesystem.
-fn validate_bind_mount_path(
+fn validate_bind_mount_path_with_base(
     dir: &std::path::Path,
+    projects_base: &std::path::Path,
     job_id: Uuid,
 ) -> Result<PathBuf, OrchestratorError> {
     let canonical = dir
@@ -158,14 +159,8 @@ fn validate_bind_mount_path(
             ),
         })?;
 
-    let home = dirs::home_dir().ok_or_else(|| OrchestratorError::ContainerCreationFailed {
-        job_id,
-        reason: "could not determine home directory for path validation".to_string(),
-    })?;
-    let projects_base = home.join(".liquidclaw").join("projects");
-
     // Ensure the base exists so canonicalize always succeeds.
-    std::fs::create_dir_all(&projects_base).map_err(|e| {
+    std::fs::create_dir_all(projects_base).map_err(|e| {
         OrchestratorError::ContainerCreationFailed {
             job_id,
             reason: format!(
@@ -200,6 +195,18 @@ fn validate_bind_mount_path(
     }
 
     Ok(canonical)
+}
+
+fn validate_bind_mount_path(
+    dir: &std::path::Path,
+    job_id: Uuid,
+) -> Result<PathBuf, OrchestratorError> {
+    let home = dirs::home_dir().ok_or_else(|| OrchestratorError::ContainerCreationFailed {
+        job_id,
+        reason: "could not determine home directory for path validation".to_string(),
+    })?;
+    let projects_base = home.join(".liquidclaw").join("projects");
+    validate_bind_mount_path_with_base(dir, &projects_base, job_id)
 }
 
 /// Manages the lifecycle of Docker containers for sandboxed job execution.
@@ -617,16 +624,14 @@ mod tests {
 
     #[test]
     fn test_validate_bind_mount_valid_path() {
-        let base = dirs::home_dir()
-            .unwrap()
-            .join(".liquidclaw")
-            .join("projects");
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
         std::fs::create_dir_all(&base).unwrap();
 
         let test_dir = base.join("test_validate_bind");
         std::fs::create_dir_all(&test_dir).unwrap();
 
-        let result = validate_bind_mount_path(&test_dir, Uuid::new_v4());
+        let result = validate_bind_mount_path_with_base(&test_dir, &base, Uuid::new_v4());
         assert!(result.is_ok());
         let canonical = result.unwrap();
         assert!(canonical.starts_with(base.canonicalize().unwrap()));
@@ -636,10 +641,13 @@ mod tests {
 
     #[test]
     fn test_validate_bind_mount_rejects_outside_base() {
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
+        std::fs::create_dir_all(&base).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().to_path_buf();
 
-        let result = validate_bind_mount_path(&outside, Uuid::new_v4());
+        let result = validate_bind_mount_path_with_base(&outside, &base, Uuid::new_v4());
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
@@ -651,8 +659,11 @@ mod tests {
 
     #[test]
     fn test_validate_bind_mount_rejects_nonexistent() {
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
+        std::fs::create_dir_all(&base).unwrap();
         let nonexistent = PathBuf::from("/no/such/path/at/all");
-        let result = validate_bind_mount_path(&nonexistent, Uuid::new_v4());
+        let result = validate_bind_mount_path_with_base(&nonexistent, &base, Uuid::new_v4());
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(

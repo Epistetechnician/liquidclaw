@@ -666,11 +666,11 @@ pub async fn create_session_manager(config: SessionConfig) -> Arc<SessionManager
 mod tests {
     use super::*;
     use secrecy::ExposeSecret;
-    use std::sync::Mutex;
     use tempfile::tempdir;
+    use tokio::sync::Mutex as AsyncMutex;
 
     /// Serializes env-mutating tests to prevent parallel races.
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
+    static ENV_MUTEX: AsyncMutex<()> = AsyncMutex::const_new(());
 
     #[tokio::test]
     async fn test_session_save_load() {
@@ -765,7 +765,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_session_manager_trims_legacy_env_token() {
-        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        let _guard = ENV_MUTEX.lock().await;
         // SAFETY: Serialized by ENV_MUTEX in tests.
         unsafe {
             std::env::set_var("NEARAI_SESSION_TOKEN", "  env_token_trim_me  ");

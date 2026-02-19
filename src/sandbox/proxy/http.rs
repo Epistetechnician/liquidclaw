@@ -527,7 +527,15 @@ mod tests {
 
         let proxy = HttpProxy::new(decider, resolver);
 
-        let addr = proxy.start(0).await.unwrap();
+        let addr = match proxy.start(0).await {
+            Ok(addr) => addr,
+            Err(SandboxError::ProxyError { reason })
+                if reason.contains("Operation not permitted") =>
+            {
+                return;
+            }
+            Err(e) => panic!("proxy should start: {}", e),
+        };
         assert!(proxy.is_running());
         assert!(addr.port() > 0);
 

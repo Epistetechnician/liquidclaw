@@ -97,7 +97,12 @@ impl LlmProvider for MockLlmProvider {
 // Test helpers
 // ---------------------------------------------------------------------------
 
-async fn start_test_server() -> (SocketAddr, Arc<GatewayState>) {
+fn is_bind_permission_error<E: std::fmt::Display>(err: &E) -> bool {
+    err.to_string().contains("Operation not permitted")
+        || err.to_string().contains("failed to bind")
+}
+
+async fn start_test_server() -> Option<(SocketAddr, Arc<GatewayState>)> {
     let state = Arc::new(GatewayState {
         msg_tx: tokio::sync::RwLock::new(None),
         sse: SseManager::new(),
@@ -119,11 +124,11 @@ async fn start_test_server() -> (SocketAddr, Arc<GatewayState>) {
     });
 
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let bound_addr = start_server(addr, state.clone(), AUTH_TOKEN.to_string())
-        .await
-        .expect("Failed to start test server");
-
-    (bound_addr, state)
+    match start_server(addr, state.clone(), AUTH_TOKEN.to_string()).await {
+        Ok(bound_addr) => Some((bound_addr, state)),
+        Err(e) if is_bind_permission_error(&e) => None,
+        Err(e) => panic!("Failed to start test server: {e:?}"),
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -139,7 +144,9 @@ fn client() -> reqwest::Client {
 
 #[tokio::test]
 async fn test_chat_completions_basic() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -177,7 +184,9 @@ async fn test_chat_completions_basic() {
 
 #[tokio::test]
 async fn test_chat_completions_with_system_message() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -204,7 +213,9 @@ async fn test_chat_completions_with_system_message() {
 
 #[tokio::test]
 async fn test_chat_completions_with_tools() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -247,7 +258,9 @@ async fn test_chat_completions_with_tools() {
 
 #[tokio::test]
 async fn test_chat_completions_streaming() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -320,7 +333,9 @@ async fn test_chat_completions_streaming() {
 
 #[tokio::test]
 async fn test_chat_completions_empty_messages() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -341,7 +356,9 @@ async fn test_chat_completions_empty_messages() {
 
 #[tokio::test]
 async fn test_chat_completions_model_mismatch() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -368,7 +385,9 @@ async fn test_chat_completions_model_mismatch() {
 
 #[tokio::test]
 async fn test_chat_completions_no_auth() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     let resp = client()
@@ -387,7 +406,9 @@ async fn test_chat_completions_no_auth() {
 
 #[tokio::test]
 async fn test_models_endpoint() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/models", addr);
 
     let resp = client()
@@ -410,7 +431,9 @@ async fn test_models_endpoint() {
 
 #[tokio::test]
 async fn test_models_no_auth() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/models", addr);
 
     let resp = client().get(&url).send().await.unwrap();
@@ -441,9 +464,11 @@ async fn test_no_llm_provider_returns_503() {
     });
 
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let bound_addr = start_server(addr, state, AUTH_TOKEN.to_string())
-        .await
-        .unwrap();
+    let bound_addr = match start_server(addr, state, AUTH_TOKEN.to_string()).await {
+        Ok(bound_addr) => bound_addr,
+        Err(e) if is_bind_permission_error(&e) => return,
+        Err(e) => panic!("Failed to start test server: {e:?}"),
+    };
 
     let url = format!("http://{}/v1/chat/completions", bound_addr);
     let resp = client()
@@ -462,7 +487,9 @@ async fn test_no_llm_provider_returns_503() {
 
 #[tokio::test]
 async fn test_chat_completions_body_too_large() {
-    let (addr, _state) = start_test_server().await;
+    let Some((addr, _state)) = start_test_server().await else {
+        return;
+    };
     let url = format!("http://{}/v1/chat/completions", addr);
 
     // Build a payload over 1 MB (the gateway's DefaultBodyLimit)

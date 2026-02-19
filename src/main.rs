@@ -6,7 +6,7 @@ use clap::Parser;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 use liquidclaw::{
-    agent::{Agent, AgentDeps, SessionManager},
+    agent::{Agent, AgentDeps, SessionManager as AgentSessionManager},
     channels::{
         ChannelManager, GatewayChannel, HttpChannel, ReplChannel, WebhookServer,
         WebhookServerConfig,
@@ -27,8 +27,8 @@ use liquidclaw::{
     llm::{
         CachedProvider, CircuitBreakerConfig, CircuitBreakerProvider, CooldownConfig,
         FailoverProvider, LlmProvider, ResponseCacheConfig, SessionConfig,
-        create_cheap_llm_provider, create_llm_provider, create_llm_provider_with_config,
-        create_session_manager,
+        SessionManager as LlmSessionManager, create_cheap_llm_provider, create_llm_provider,
+        create_llm_provider_with_config, create_session_manager,
     },
     orchestrator::{
         ContainerJobConfig, ContainerJobManager, OrchestratorApi, TokenStore,
@@ -70,7 +70,7 @@ fn normalize_embeddings_provider(provider: &str) -> &'static str {
 
 fn build_embeddings_provider(
     config: &Config,
-    session: Arc<SessionManager>,
+    session: Arc<LlmSessionManager>,
     provider: &str,
     model: &str,
 ) -> Option<Arc<dyn EmbeddingProvider>> {
@@ -92,7 +92,7 @@ fn build_embeddings_provider(
 
 async fn init_embeddings_with_health_fallback(
     config: &Config,
-    session: Arc<SessionManager>,
+    session: Arc<LlmSessionManager>,
     startup_scope: &str,
 ) -> Option<Arc<dyn EmbeddingProvider>> {
     if !config.embeddings.enabled {
@@ -1360,7 +1360,7 @@ async fn main() -> anyhow::Result<()> {
     let hooks = Arc::new(HookRegistry::new());
 
     // Create session manager (shared between agent and web gateway)
-    let session_manager = Arc::new(SessionManager::new().with_hooks(hooks.clone()));
+    let session_manager = Arc::new(AgentSessionManager::new().with_hooks(hooks.clone()));
 
     // Register job tools (sandbox deps auto-injected when container_job_manager is available)
     tools.register_job_tools(

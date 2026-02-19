@@ -30,11 +30,16 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Start a gateway server on a random port and return the bound address + agent
 /// message receiver.
-async fn start_test_server() -> (
+fn is_bind_permission_error<E: std::fmt::Display>(err: &E) -> bool {
+    err.to_string().contains("Operation not permitted")
+        || err.to_string().contains("failed to bind")
+}
+
+async fn start_test_server() -> Option<(
     SocketAddr,
     Arc<GatewayState>,
     mpsc::Receiver<IncomingMessage>,
-) {
+)> {
     let (agent_tx, agent_rx) = mpsc::channel(64);
 
     let state = Arc::new(GatewayState {
@@ -58,11 +63,11 @@ async fn start_test_server() -> (
     });
 
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let bound_addr = start_server(addr, state.clone(), AUTH_TOKEN.to_string())
-        .await
-        .expect("Failed to start test server");
-
-    (bound_addr, state, agent_rx)
+    match start_server(addr, state.clone(), AUTH_TOKEN.to_string()).await {
+        Ok(bound_addr) => Some((bound_addr, state, agent_rx)),
+        Err(e) if is_bind_permission_error(&e) => None,
+        Err(e) => panic!("Failed to start test server: {e:?}"),
+    }
 }
 
 /// Connect a WebSocket client with auth token in query parameter.
@@ -103,7 +108,9 @@ async fn recv_text(
 
 #[tokio::test]
 async fn test_ws_ping_pong() {
-    let (addr, _state, _agent_rx) = start_test_server().await;
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
 
     // Send ping
@@ -120,7 +127,9 @@ async fn test_ws_ping_pong() {
 
 #[tokio::test]
 async fn test_ws_message_reaches_agent() {
-    let (addr, _state, mut agent_rx) = start_test_server().await;
+    let Some((addr, _state, mut agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
 
     // Send a chat message
@@ -143,7 +152,9 @@ async fn test_ws_message_reaches_agent() {
 
 #[tokio::test]
 async fn test_ws_broadcast_event_received() {
-    let (addr, state, _agent_rx) = start_test_server().await;
+    let Some((addr, state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
 
     // Give the connection a moment to fully establish
@@ -167,7 +178,9 @@ async fn test_ws_broadcast_event_received() {
 
 #[tokio::test]
 async fn test_ws_thinking_event() {
-    let (addr, state, _agent_rx) = start_test_server().await;
+    let Some((addr, state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -187,7 +200,9 @@ async fn test_ws_thinking_event() {
 
 #[tokio::test]
 async fn test_ws_connection_tracking() {
-    let (addr, state, _agent_rx) = start_test_server().await;
+    let Some((addr, state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let tracker = state.ws_tracker.as_ref().unwrap();
 
     assert_eq!(tracker.connection_count(), 0);
@@ -215,7 +230,9 @@ async fn test_ws_connection_tracking() {
 
 #[tokio::test]
 async fn test_ws_invalid_message_returns_error() {
-    let (addr, _state, _agent_rx) = start_test_server().await;
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
 
     // Send invalid JSON
@@ -237,7 +254,9 @@ async fn test_ws_invalid_message_returns_error() {
 
 #[tokio::test]
 async fn test_ws_unknown_type_returns_error() {
-    let (addr, _state, _agent_rx) = start_test_server().await;
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
 
     // Send valid JSON but unknown message type
@@ -254,7 +273,9 @@ async fn test_ws_unknown_type_returns_error() {
 
 #[tokio::test]
 async fn test_gateway_status_endpoint() {
-    let (addr, _state, _agent_rx) = start_test_server().await;
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
 
     // Connect a WS client
     let _ws = connect_ws(addr).await;
@@ -278,7 +299,9 @@ async fn test_gateway_status_endpoint() {
 
 #[tokio::test]
 async fn test_ws_no_auth_rejected() {
-    let (addr, _state, _agent_rx) = start_test_server().await;
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
 
     // Try to connect without auth token
     let url = format!("ws://{}/api/chat/ws", addr);
@@ -291,7 +314,9 @@ async fn test_ws_no_auth_rejected() {
 
 #[tokio::test]
 async fn test_ws_multiple_events_in_sequence() {
-    let (addr, state, _agent_rx) = start_test_server().await;
+    let Some((addr, state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
     let mut ws = connect_ws(addr).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 

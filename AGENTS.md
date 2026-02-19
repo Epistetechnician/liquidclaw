@@ -37,3 +37,12 @@
 
 - When public utility behavior changes, update docs under `docs/` in the same branch.
 - Keep `docs/LIQUIDCLAW_FORK_STATUS.md` synchronized with completed Hyperliquid-native milestones.
+
+## Git Branch Strategy (Mandatory)
+
+- `main` is the stable production branch and deployment source branch.
+- Create one short-lived branch per scope/session; do not reuse branches across unrelated scopes.
+- Open PRs targeting `main` only.
+- Rebase PR branches on latest `main` before merge when `main` has advanced (`git fetch origin` + `git rebase origin/main`).
+- Resolve conflicts in the PR branch, rerun required validation, and merge only after green checks.
+- For parallel execution, assign non-overlapping file ownership per branch to minimize conflicts.

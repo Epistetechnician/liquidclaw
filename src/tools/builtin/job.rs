@@ -560,19 +560,12 @@ fn projects_base() -> PathBuf {
         .join("projects")
 }
 
-/// Resolve the project directory, creating it if it doesn't exist.
-///
-/// Auto-creates `~/.liquidclaw/projects/{project_id}/` so every sandbox job has a
-/// persistent bind mount that survives container teardown.
-///
-/// When an explicit path is provided (e.g. job restarts reusing the old dir),
-/// it is validated to fall within `~/.liquidclaw/projects/` after canonicalization.
-fn resolve_project_dir(
+fn resolve_project_dir_with_base(
     explicit: Option<PathBuf>,
     project_id: Uuid,
+    base: &std::path::Path,
 ) -> Result<(PathBuf, String), ToolError> {
-    let base = projects_base();
-    std::fs::create_dir_all(&base).map_err(|e| {
+    std::fs::create_dir_all(base).map_err(|e| {
         ToolError::ExecutionFailed(format!(
             "failed to create projects base {}: {}",
             base.display(),
@@ -627,6 +620,21 @@ fn resolve_project_dir(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| project_id.to_string());
     Ok((canonical_dir, browse_id))
+}
+
+/// Resolve the project directory, creating it if it doesn't exist.
+///
+/// Auto-creates `~/.liquidclaw/projects/{project_id}/` so every sandbox job has a
+/// persistent bind mount that survives container teardown.
+///
+/// When an explicit path is provided (e.g. job restarts reusing the old dir),
+/// it is validated to fall within `~/.liquidclaw/projects/` after canonicalization.
+fn resolve_project_dir(
+    explicit: Option<PathBuf>,
+    project_id: Uuid,
+) -> Result<(PathBuf, String), ToolError> {
+    let base = projects_base();
+    resolve_project_dir_with_base(explicit, project_id, &base)
 }
 
 #[async_trait]
@@ -1368,28 +1376,32 @@ mod tests {
     #[test]
     fn test_resolve_project_dir_auto() {
         let project_id = Uuid::new_v4();
-        let (dir, browse_id) = resolve_project_dir(None, project_id).unwrap();
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
+        let (dir, browse_id) = resolve_project_dir_with_base(None, project_id, &base).unwrap();
         assert!(dir.exists());
         assert!(dir.ends_with(project_id.to_string()));
         assert_eq!(browse_id, project_id.to_string());
 
         // Must be under the projects base
-        let base = projects_base().canonicalize().unwrap();
-        assert!(dir.starts_with(&base));
+        let canonical_base = base.canonicalize().unwrap();
+        assert!(dir.starts_with(&canonical_base));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_resolve_project_dir_explicit_under_base() {
-        let base = projects_base();
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
         std::fs::create_dir_all(&base).unwrap();
         let explicit = base.join("test_explicit_project");
         // Explicit paths must already exist (no auto-create).
         std::fs::create_dir_all(&explicit).unwrap();
         let project_id = Uuid::new_v4();
 
-        let (dir, browse_id) = resolve_project_dir(Some(explicit.clone()), project_id).unwrap();
+        let (dir, browse_id) =
+            resolve_project_dir_with_base(Some(explicit.clone()), project_id, &base).unwrap();
         assert!(dir.exists());
         assert_eq!(browse_id, "test_explicit_project");
 
@@ -1401,12 +1413,14 @@ mod tests {
 
     #[test]
     fn test_resolve_project_dir_rejects_outside_base() {
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
         let tmp = tempfile::tempdir().unwrap();
         let escape_attempt = tmp.path().join("evil_project");
         // Don't create it: explicit paths that don't exist are rejected
         // before the prefix check even runs.
 
-        let result = resolve_project_dir(Some(escape_attempt), Uuid::new_v4());
+        let result = resolve_project_dir_with_base(Some(escape_attempt), Uuid::new_v4(), &base);
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
@@ -1418,11 +1432,13 @@ mod tests {
 
     #[test]
     fn test_resolve_project_dir_rejects_outside_base_existing() {
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
         // A directory that exists but is outside the projects base.
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().to_path_buf();
 
-        let result = resolve_project_dir(Some(outside), Uuid::new_v4());
+        let result = resolve_project_dir_with_base(Some(outside), Uuid::new_v4(), &base);
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
@@ -1434,19 +1450,21 @@ mod tests {
 
     #[test]
     fn test_resolve_project_dir_rejects_traversal() {
+        let base_tmp = tempfile::tempdir().unwrap();
+        let base = base_tmp.path().join("projects");
         // Non-existent traversal path is rejected because canonicalize fails.
-        let base = projects_base();
         let traversal = base.join("legit").join("..").join("..").join(".ssh");
 
-        let result = resolve_project_dir(Some(traversal), Uuid::new_v4());
+        let result = resolve_project_dir_with_base(Some(traversal), Uuid::new_v4(), &base);
         assert!(result.is_err(), "traversal path should be rejected");
 
         // Traversal path that actually resolves gets the prefix check.
         // `base/../` resolves to the parent of projects base, which is outside.
-        let base_parent = projects_base().join("..").join("definitely_not_projects");
+        let base_parent = base.join("..").join("definitely_not_projects");
         std::fs::create_dir_all(&base_parent).ok();
         if base_parent.exists() {
-            let result = resolve_project_dir(Some(base_parent.clone()), Uuid::new_v4());
+            let result =
+                resolve_project_dir_with_base(Some(base_parent.clone()), Uuid::new_v4(), &base);
             assert!(result.is_err(), "path outside base should be rejected");
             let _ = std::fs::remove_dir_all(&base_parent);
         }
