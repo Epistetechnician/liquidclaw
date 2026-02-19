@@ -17,6 +17,8 @@ use crate::tools::tool::{Tool, ToolError, ToolOutput};
 #[derive(Debug, Default)]
 pub struct HyperliquidExecuteTool;
 
+pub const HYPERLIQUID_EXECUTE_TOOL_NAME: &str = "hyperliquid_execute";
+
 impl HyperliquidExecuteTool {
     pub fn new() -> Self {
         Self
@@ -88,6 +90,7 @@ struct SimulatedFill {
 struct ExecutionReceipt {
     receipt_id: String,
     intent_id: String,
+    intent_hash: String,
     mode: ExecutionMode,
     symbol: String,
     side: ExecutionSide,
@@ -95,7 +98,16 @@ struct ExecutionReceipt {
     price_ref: String,
     simulated_fills: Vec<SimulatedFill>,
     decision_hash: String,
+    receipt_hash: String,
     created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+struct IntentSeed<'a> {
+    intent_id: &'a str,
+    symbol: &'a str,
+    market_context_hash: Option<&'a str>,
+    risk_limits: &'a BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,9 +123,42 @@ struct DecisionSeed<'a> {
     simulated_fills: &'a [SimulatedFill],
 }
 
+#[derive(Debug, Serialize)]
+struct ReceiptHashSeed<'a> {
+    receipt_id: &'a str,
+    intent_id: &'a str,
+    intent_hash: &'a str,
+    mode: ExecutionMode,
+    symbol: &'a str,
+    side: ExecutionSide,
+    notional: &'a str,
+    price_ref: &'a str,
+    simulated_fills: &'a [SimulatedFill],
+    decision_hash: &'a str,
+}
+
 fn parse_decimal(name: &str, value: &str) -> Result<Decimal, ToolError> {
     Decimal::from_str(value)
         .map_err(|e| ToolError::InvalidParameters(format!("invalid {} '{}': {}", name, value, e)))
+}
+
+fn parse_symbol(raw: &str) -> Result<String, ToolError> {
+    let normalized = raw.trim().to_ascii_uppercase();
+    if normalized.is_empty() {
+        return Err(ToolError::InvalidParameters(
+            "symbol cannot be empty".to_string(),
+        ));
+    }
+    if !normalized
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(ToolError::InvalidParameters(format!(
+            "invalid symbol '{}': only [A-Z0-9_-] are allowed",
+            raw
+        )));
+    }
+    Ok(normalized)
 }
 
 fn deterministic_fills(
@@ -162,10 +207,24 @@ fn decision_hash(seed: &DecisionSeed<'_>) -> Result<String, ToolError> {
     Ok(blake3::hash(&payload).to_hex().to_string())
 }
 
+fn intent_hash(seed: &IntentSeed<'_>) -> Result<String, ToolError> {
+    let payload = serde_json::to_vec(seed).map_err(|e| {
+        ToolError::ExecutionFailed(format!("failed to serialize intent seed: {}", e))
+    })?;
+    Ok(blake3::hash(&payload).to_hex().to_string())
+}
+
+fn receipt_hash(seed: &ReceiptHashSeed<'_>) -> Result<String, ToolError> {
+    let payload = serde_json::to_vec(seed).map_err(|e| {
+        ToolError::ExecutionFailed(format!("failed to serialize receipt hash seed: {}", e))
+    })?;
+    Ok(blake3::hash(&payload).to_hex().to_string())
+}
+
 #[async_trait]
 impl Tool for HyperliquidExecuteTool {
     fn name(&self) -> &str {
-        "hyperliquid_execute"
+        HYPERLIQUID_EXECUTE_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -233,15 +292,23 @@ impl Tool for HyperliquidExecuteTool {
         }
 
         let mode = ExecutionMode::parse(parsed.mode.as_deref())?;
+        let symbol = parse_symbol(&parsed.symbol)?;
         let side = ExecutionSide::parse(&parsed.side)?;
         let notional = parse_decimal("notional", &parsed.notional)?;
         let price_ref = parse_decimal("price_ref", &parsed.price_ref)?;
 
         let fills = deterministic_fills(side, notional, price_ref)?;
+        let intent_seed = IntentSeed {
+            intent_id: parsed.intent_id.as_str(),
+            symbol: symbol.as_str(),
+            market_context_hash: parsed.market_context_hash.as_deref(),
+            risk_limits: &parsed.risk_limits,
+        };
+        let intent_digest = intent_hash(&intent_seed)?;
         let seed = DecisionSeed {
             intent_id: parsed.intent_id.as_str(),
             mode,
-            symbol: parsed.symbol.as_str(),
+            symbol: symbol.as_str(),
             side,
             notional: parsed.notional.as_str(),
             price_ref: parsed.price_ref.as_str(),
@@ -251,18 +318,37 @@ impl Tool for HyperliquidExecuteTool {
         };
         let digest = decision_hash(&seed)?;
         let receipt_id = format!("rcpt_{}", &digest[..24]);
+        let notional_value = notional.normalize().to_string();
+        let price_ref_value = price_ref.normalize().to_string();
+
+        let created_at = Utc::now().to_rfc3339();
+        let hash_seed = ReceiptHashSeed {
+            receipt_id: receipt_id.as_str(),
+            intent_id: parsed.intent_id.as_str(),
+            intent_hash: intent_digest.as_str(),
+            mode,
+            symbol: symbol.as_str(),
+            side,
+            notional: notional_value.as_str(),
+            price_ref: price_ref_value.as_str(),
+            simulated_fills: &fills,
+            decision_hash: digest.as_str(),
+        };
+        let receipt_digest = receipt_hash(&hash_seed)?;
 
         let receipt = ExecutionReceipt {
             receipt_id,
             intent_id: parsed.intent_id,
+            intent_hash: intent_digest,
             mode,
-            symbol: parsed.symbol,
+            symbol,
             side,
-            notional: notional.normalize().to_string(),
-            price_ref: price_ref.normalize().to_string(),
+            notional: notional_value,
+            price_ref: price_ref_value,
             simulated_fills: fills,
             decision_hash: digest,
-            created_at: Utc::now().to_rfc3339(),
+            receipt_hash: receipt_digest,
+            created_at,
         };
 
         let result = serde_json::to_value(receipt)
@@ -321,6 +407,17 @@ mod tests {
             .unwrap();
 
         assert_eq!(first_hash, second_hash);
+        let first_receipt_hash = first
+            .result
+            .get("receipt_hash")
+            .and_then(|v| v.as_str())
+            .unwrap();
+        let second_receipt_hash = second
+            .result
+            .get("receipt_hash")
+            .and_then(|v| v.as_str())
+            .unwrap();
+        assert_eq!(first_receipt_hash, second_receipt_hash);
     }
 
     #[tokio::test]
@@ -328,5 +425,28 @@ mod tests {
         let tool = HyperliquidExecuteTool::new();
         assert!(tool.requires_approval_for(&serde_json::json!({ "mode": "live" })));
         assert!(!tool.requires_approval_for(&serde_json::json!({ "mode": "paper" })));
+    }
+
+    #[tokio::test]
+    async fn tool_normalizes_symbol_and_includes_intent_hash() {
+        let tool = HyperliquidExecuteTool::new();
+        let ctx = JobContext::default();
+        let output = tool
+            .execute(
+                serde_json::json!({
+                    "intent_id": "intent_abc",
+                    "symbol": " eth-usd ",
+                    "side": "sell",
+                    "notional": "200",
+                    "price_ref": "2500"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(output.result["symbol"], "ETH-USD");
+        assert!(output.result["intent_hash"].as_str().is_some());
+        assert!(output.result["receipt_hash"].as_str().is_some());
     }
 }

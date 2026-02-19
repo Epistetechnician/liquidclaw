@@ -22,7 +22,7 @@ use crate::tools::builtin::{
     SkillListTool, SkillRemoveTool, SkillSearchTool, TimeTool, ToolActivateTool, ToolAuthTool,
     ToolInstallTool, ToolListTool, ToolRemoveTool, ToolSearchTool, WriteFileTool,
 };
-use crate::tools::hyperliquid::HyperliquidExecuteTool;
+use crate::tools::hyperliquid::{HYPERLIQUID_EXECUTE_TOOL_NAME, HyperliquidExecuteTool};
 use crate::tools::tool::{Tool, ToolDomain};
 use crate::tools::wasm::{
     Capabilities, OAuthRefreshConfig, ResourceLimits, WasmError, WasmStorageError, WasmToolRuntime,
@@ -38,7 +38,7 @@ const PROTECTED_TOOL_NAMES: &[&str] = &[
     "time",
     "json",
     "http",
-    "hyperliquid_execute",
+    HYPERLIQUID_EXECUTE_TOOL_NAME,
     "shell",
     "read_file",
     "write_file",
