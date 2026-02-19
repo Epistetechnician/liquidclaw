@@ -1,0 +1,398 @@
+# LiquidClaw End-to-End TODO PRD
+
+Status: Active (execution checklist)  
+Last updated: 2026-02-19  
+Directive: `MAKE NO MISTAKES.`
+
+## 1. Objective
+
+Build LiquidClaw as a production-grade, verifiable Hyperliquid agent kit by extending the IronClaw-derived Rust runtime with:
+
+1. Hyperliquid-first onboarding and runtime defaults.
+2. Professional REPL and gateway experience for crypto-native operations.
+3. Policy-gated trading and vault workflows.
+4. End-to-end verifiability (EigenCloud primary, signed fallback receipts).
+5. Operational safety, observability, rollback, and deterministic validation gates.
+
+## 2. Scope and Codebase Boundaries
+
+Core runtime and onboarding live in:
+
+- `src/setup/wizard.rs`
+- `src/setup/README.md`
+- `src/settings.rs`
+- `src/main.rs`
+- `src/agent/*`
+- `src/channels/repl.rs`
+- `src/channels/http.rs`
+- `src/channels/web/*`
+- `src/tools/*`
+
+Execution, vault, and attestation capabilities to integrate from HyperClaw:
+
+- `../hyperClaw/lib/hyperliquid.ts`
+- `../hyperClaw/lib/agent-runner.ts`
+- `../hyperClaw/lib/agent-lifecycle.ts`
+- `../hyperClaw/lib/watchers.ts`
+- `../hyperClaw/lib/account-manager.ts`
+- `../hyperClaw/lib/agent-attestation.ts`
+- `../hyperClaw/lib/wallet-attestation.ts`
+- `../hyperClaw/app/api/fund/route.ts`
+- `../hyperClaw/app/api/agents/route.ts`
+- `../hyperClaw/app/api/trade/route.ts`
+
+## 3. Current Baseline and Immediate Defects to Eliminate
+
+Reference runtime incidents observed in the current flow:
+
+1. `cargo run` launched from workspace root fails (no `Cargo.toml` at root).
+2. MCP server connect failures (`localhost:3014` refused).
+3. Provider embeddings requests (including NEAR AI) returning `404`.
+4. Telegram WASM channel instantiation/import mismatch.
+5. Session appears valid at boot but later LLM calls fail with auth error.
+
+These are release blockers for a professional end-to-end experience.
+
+## 4. End-State System Flow
+
+1. Operator runs `liquidclaw onboard`.
+2. Wizard configures database, security, LLM, channels, Hyperliquid profile, vault mode, and verification backend.
+3. `liquidclaw` starts REPL + gateway with clean health checks and no silent degradation.
+4. User creates/activates trading agent via web/API/REPL.
+5. Agent emits structured trading intent.
+6. Hyperliquid paper execution path returns deterministic execution receipt.
+7. Receipt is verified (EigenCloud primary) and persisted with signed fallback chain.
+8. Vault state, trade state, and verification state stream to UI and REPL.
+9. Operator can pause, rollback, and audit every action from a single control plane.
+
+## 5. Workstream Plan (Detailed TODO)
+
+## WS-0: Runtime Stabilization (P0)
+
+### WS-0.1 Startup and Environment Clarity
+
+- [ ] Add explicit startup guardrails that detect wrong working directory for `cargo run` and print canonical run commands.
+  - Files: `README.md`, `src/main.rs`
+- [ ] Add a `liquidclaw doctor startup` check to validate required local services and ports before runtime init.
+  - Files: `src/cli/doctor.rs`, `src/cli/mod.rs`
+
+Acceptance:
+
+- Running from wrong directory yields deterministic guidance, not ambiguous failure.
+- `liquidclaw doctor` reports actionable startup failures before agent boot.
+
+### WS-0.2 MCP Connectivity Reliability
+
+- [ ] Add MCP preflight check during startup: ping configured servers, classify failures by DNS/connect/auth.
+  - Files: `src/tools/mcp/client.rs`, `src/tools/mcp/config.rs`, `src/main.rs`
+- [ ] Expose MCP health in status surfaces (`/status`, gateway status panel, REPL summary).
+  - Files: `src/cli/status.rs`, `src/channels/web/server.rs`, `src/channels/repl.rs`
+
+Acceptance:
+
+- MCP failures are visible as typed health states, not only warnings in logs.
+
+### WS-0.3 Provider-Agnostic LLM Session and Embeddings Hardening (No NEAR AI Dependency, MS-0 Track D)
+
+MS-0 requirement: runtime and onboarding must not depend on NEAR AI. Users must be able to choose from:
+
+1. `NEAR AI` - multi-model access via NEAR account
+2. `Anthropic` - Claude models (direct API key)
+3. `OpenAI` - GPT models (direct API key)
+4. `Ollama` - local models, no API key needed
+5. `OpenAI-compatible` - custom endpoint (vLLM, LiteLLM, Together, etc.)
+
+- [x] Enforce provider selection as a first-class startup invariant; no implicit fallback that requires NEAR AI.
+  - Delivered in runtime:
+    - Onboarding provider menu supports `NEAR AI`, `Anthropic`, `OpenAI`, `Ollama`, and `OpenAI-compatible`.
+    - Session auth at boot is gated to `LLM_BACKEND=nearai` without `NEARAI_API_KEY`.
+  - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/main.rs`
+- [x] Harden provider-specific auth/session reconciliation:
+  - NEAR AI session token path (`nearai.session_token`, legacy key fallback, disk session file).
+  - Direct API key paths (Anthropic, OpenAI, OpenAI-compatible).
+  - No-auth local path (Ollama).
+  - Delivered in runtime:
+    - Session persistence loads from `nearai.session_token`, falls back to legacy `nearai.session`, and mirrors to disk session file.
+    - Legacy `NEARAI_SESSION_TOKEN` is migrated into managed session storage at startup.
+    - Direct provider API keys persist as encrypted secrets (`llm_anthropic_api_key`, `llm_openai_api_key`, `llm_compatible_api_key`) and are injected before LLM config re-resolve.
+  - Files: `src/llm/session.rs`, `src/bootstrap.rs`, `src/settings.rs`, `src/setup/wizard.rs`
+- [ ] Add explicit embeddings endpoint health probe and fallback behavior for the selected provider when embeddings path returns non-200.
+  - Files: `src/workspace/embeddings.rs`, `src/main.rs`, `src/setup/wizard.rs`
+
+Acceptance:
+
+- Boot succeeds without NEAR AI when another supported provider is selected.
+- Session-valid boot cannot degrade into immediate auth failure on first chat turn for any configured provider.
+- Embeddings failure downgrades cleanly with clear operator signal for the selected provider.
+
+Track D status (2026-02-19): 2 of 3 scoped items delivered; embeddings preflight/downgrade probe remains open.
+
+### WS-0.4 WASM Telegram Compatibility
+
+- [ ] Add version handshake between host WIT bindings and channel component metadata at load time.
+  - Files: `src/channels/wasm/loader.rs`, `src/channels/wasm/wrapper.rs`, `src/channels/wasm/schema.rs`
+- [ ] Validate bundled and filesystem channel compatibility before start; block incompatible channel with clear remediation.
+  - Files: `src/channels/wasm/bundled.rs`, `src/setup/channels.rs`, `docs/BUILDING_CHANNELS.md`
+
+Acceptance:
+
+- Incompatible channel imports are detected pre-start and include rebuild steps.
+
+## WS-1: Hyperliquid-Native Setup Wizard
+
+### WS-1.1 Extend Wizard from 7 Steps to 10 Steps
+
+Current spec is 7 steps in `src/setup/README.md`. Extend to:
+
+1. Database  
+2. Security  
+3. Inference Provider  
+4. Model Selection  
+5. Embeddings  
+6. Channel Configuration  
+7. Background Tasks  
+8. Hyperliquid Runtime Profile  
+9. Wallet and Vault Policy  
+10. Verification Backend
+
+### WS-1.2 Step 8 - Hyperliquid Runtime Profile
+
+- [ ] Add prompts for network, API base URLs, timeout/retry defaults, and paper/live mode policy.
+  - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/config/mod.rs`
+
+### WS-1.3 Step 9 - Wallet and Vault Policy
+
+- [ ] Add custody mode selection (operator wallet, user wallet, dual mode).
+- [ ] Add vault addresses and policy controls (max position size, leverage caps, kill switch behavior).
+  - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/setup/README.md`
+
+### WS-1.4 Step 10 - Verification Backend
+
+- [ ] Add EigenCloud endpoint/auth prompts.
+- [ ] Add signed fallback receipt-chain settings for offline verification continuity.
+  - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/setup/README.md`
+
+Acceptance:
+
+- Wizard produces a complete Hyperliquid + verification configuration with no post-onboard manual patching for demo operation.
+
+## WS-2: Professional LiquidClaw REPL for Crypto Operations
+
+### WS-2.1 Command and UX Upgrades
+
+- [ ] Add crypto-native command aliases and workflows:
+  - `/positions`
+  - `/exposure`
+  - `/funding`
+  - `/vault`
+  - `/risk`
+  - `/pause-agent`
+  - `/resume-agent`
+  - `/verify <receipt-id>`
+  - `/receipts <agent-id>`
+  - Files: `src/agent/commands.rs`, `src/agent/submission.rs`, `src/channels/repl.rs`
+
+- [ ] Add typo-tolerant command suggestions for unknown slash commands.
+  - Files: `src/agent/commands.rs`
+
+### WS-2.2 REPL Status and Incident Surface
+
+- [ ] Replace generic processing/status lines with domain-meaningful statuses for intent, execution, and verification stages.
+  - Files: `src/channels/repl.rs`, `src/agent/thread_ops.rs`, `src/agent/router.rs`
+
+- [ ] Add structured error explanations for auth, channel, MCP, and verification failures.
+  - Files: `src/channels/repl.rs`, `src/error.rs`, `src/llm/session.rs`
+
+Acceptance:
+
+- REPL operates as a professional fund-manager console with actionable, crypto-specific control and diagnostics.
+
+## WS-3: Hyperliquid Intent and Execution Pipeline
+
+### WS-3.1 Intent Contracts in LiquidClaw
+
+- [ ] Introduce typed runtime artifacts:
+  - `IntentEnvelope`
+  - `ExecutionReceipt`
+  - `VerificationRecord`
+  - Files: `src/agent/intent.rs` (new), `src/agent/mod.rs`, `src/settings.rs`
+
+### WS-3.2 Hyperliquid Tool Surface
+
+- [ ] Implement `src/tools/hyperliquid.rs` with paper execution primitives and deterministic serialization.
+- [ ] Register tool in runtime registry and command surfaces.
+  - Files: `src/tools/mod.rs`, `src/tools/registry.rs`, `src/tools/hyperliquid.rs` (new)
+
+### WS-3.3 HyperClaw Bridge Endpoints
+
+- [ ] Add dedicated bridge routes:
+  - `../hyperClaw/app/api/liquidclaw/intents/route.ts`
+  - `../hyperClaw/app/api/liquidclaw/execute/route.ts`
+  - `../hyperClaw/app/api/liquidclaw/verify/route.ts`
+  - `../hyperClaw/app/api/liquidclaw/runs/[id]/route.ts`
+
+Acceptance:
+
+- Intent accepted -> execution simulated -> receipt persisted in a deterministic and queryable chain.
+
+## WS-4: Verifiable Trading Vault Pipeline
+
+### WS-4.1 Vault and Funding Integration
+
+- [ ] Reuse funding and vault pathways from HyperClaw:
+  - `../hyperClaw/app/api/fund/route.ts`
+  - `../hyperClaw/lib/agentic-vault.ts`
+  - `../hyperClaw/lib/vault.ts`
+- [ ] Add LiquidClaw-side vault operation adapters with strict policy checks.
+  - Files: `src/channels/http.rs`, `src/agent/router.rs`, `src/tools/hyperliquid.rs`
+
+### WS-4.2 Wallet Sovereignty and Attestation
+
+- [ ] Integrate wallet attestation challenge/verify flow into activation gates.
+  - Files: `../hyperClaw/app/api/wallet/attest/route.ts`, `../hyperClaw/lib/wallet-attestation.ts`
+- [ ] Ensure unattested user wallets cannot enter execution path.
+  - Files: `src/agent/router.rs`, `src/agent/commands.rs`, `src/channels/http.rs`
+
+Acceptance:
+
+- Vault actions are policy-gated and auditable; wallet identity assertions are enforced before activation.
+
+## WS-5: End-to-End Verifiability (EigenCloud + Fallback)
+
+### WS-5.1 Verification Adapter
+
+- [ ] Implement LiquidClaw verifier adapter with pluggable backends:
+  - EigenCloud primary.
+  - Signed local receipt-chain fallback.
+  - Files: `src/agent/attestation.rs` (new), `src/secrets/store.rs`, `src/secrets/types.rs`
+
+### WS-5.2 Receipt Chain
+
+- [ ] Create deterministic hash-chain linking:
+  - intent hash
+  - execution receipt hash
+  - verification record hash
+- [ ] Store chain references in DB settings/workspace records for audit replay.
+  - Files: `src/db/*`, `src/workspace/*`, `src/agent/intent.rs`
+
+Acceptance:
+
+- Every executed intent has a cryptographically linked proof lineage even when primary verification backend is unavailable.
+
+## WS-6: Gateway, Status, Doctor, and Operator Controls
+
+### WS-6.1 Status Surfaces
+
+- [ ] Add channel and verification status endpoints in web gateway.
+  - Files: `src/channels/web/server.rs`, `src/channels/web/types.rs`, `src/channels/web/sse.rs`
+
+- [ ] Add routine/webhook trigger visibility with per-channel health.
+  - Files: `src/channels/web/handlers/routines.rs`, `src/agent/routine_engine.rs`
+
+### WS-6.2 Doctor Checks
+
+- [ ] Add Hyperliquid-specific checks in `doctor`:
+  - credentials
+  - API reachability
+  - vault address presence
+  - verification backend reachability
+  - Files: `src/cli/doctor.rs`
+
+Acceptance:
+
+- Operator can verify readiness and diagnose incidents without tailing raw logs.
+
+## WS-7: Security and Privacy Controls
+
+- [ ] Maintain default paper mode and explicit policy gates for live execution.
+  - Files: `src/settings.rs`, `src/setup/wizard.rs`, `src/agent/router.rs`
+- [ ] Enforce no plaintext credentials in logs or UI.
+  - Files: `src/channels/wasm/wrapper.rs`, `src/channels/repl.rs`, `src/llm/session.rs`
+- [ ] Validate endpoint allowlists for trading and verification external calls.
+  - Files: `src/tools/wasm/allowlist.rs`, `src/tools/hyperliquid.rs`, `src/agent/attestation.rs`
+
+Acceptance:
+
+- No regression against inherited IronClaw security model.
+
+## WS-8: Test Strategy and Quality Gates
+
+### WS-8.1 LiquidClaw Tests
+
+- [ ] Add integration tests:
+  - onboarding step extensions
+  - intent lifecycle
+  - execution receipt generation
+  - verification fallback
+  - channel status reporting
+  - Files: `tests/*_integration.rs` (new), `src/setup/*`, `src/agent/*`
+
+### WS-8.2 HyperClaw Tests
+
+- [ ] Add route tests for new LiquidClaw bridge endpoints.
+- [ ] Add vault + attestation path smoke tests.
+  - Files: `../hyperClaw/app/api/liquidclaw/*`, `../hyperClaw/test/*`
+
+### WS-8.3 Gate Commands
+
+LiquidClaw:
+
+- [ ] `./scripts/verify-local.sh`
+
+HyperClaw:
+
+- [ ] `npm run clean:cache`
+- [ ] `npm install`
+- [ ] `npm run lint`
+- [ ] `npm run check`
+- [ ] `npm run preflight:mainnet`
+
+Acceptance:
+
+- All gates pass with no blocking errors before demo deployment.
+
+## WS-9: Deployment and Demo Operations
+
+### WS-9.1 Railway Deployment
+
+- [ ] Build immutable artifact for public demo env.
+- [ ] Inject env parity for Hyperliquid, wallet custody, vault policy, and verification backends.
+- [ ] Confirm route-level smoke checks and UI walkthrough.
+
+### WS-9.2 Rollback and Safety Playbook
+
+- [ ] Document pause-all procedure for active agents.
+- [ ] Document fallback verification mode trigger.
+- [ ] Document vault rollback and env snapshot restoration steps.
+  - Files: `docs/PRODUCTION_DEMO_24H.md` (new), `../hyperClaw/docs/PRODUCTION_RUNBOOK.md` (addendum)
+
+Acceptance:
+
+- Public demo can be safely paused, reverted, and resumed with clear operator instructions.
+
+## 6. Definition of Done (End-to-End)
+
+1. `liquidclaw onboard` configures all trading and verification prerequisites without manual DB edits.
+2. REPL exposes professional crypto operations with deterministic status outputs.
+3. Hyperliquid paper trade path emits deterministic receipts.
+4. Every receipt has a verification record (EigenCloud primary, fallback available).
+5. Vault actions are policy-gated and wallet-attested.
+6. Doctor/status surfaces expose full runtime health.
+7. Demo deployment passes validation and rollback drills.
+
+## 7. Document Sync Requirements
+
+When any item in this TODO PRD changes implementation behavior, update in the same branch:
+
+- `docs/LIQUIDCLAW_VERIFIABLE_HL_AGENT_KIT_PRD.md`
+- `docs/LIQUIDCLAW_FORK_STATUS.md`
+- `src/setup/README.md` (if onboarding behavior changed)
+
+## 8. Execution Strategy Constraints
+
+Execution order and branch workflow must follow these rules:
+
+1. Enforce chronological execution only when a task has a hard dependency on a prior task.
+2. Split implementation by independent scope so non-dependent workstreams can run in parallel.
+3. Use a separate git branch per work session/scope to isolate changes.
+4. Avoid overlapping file edits across concurrent branches; assign non-overlapping file ownership to prevent merge conflicts.
