@@ -17,6 +17,7 @@ pub mod context_monitor;
 pub mod cost_guard;
 mod dispatcher;
 mod heartbeat;
+pub mod intent;
 pub mod job_monitor;
 mod router;
 pub mod routine;
@@ -36,6 +37,10 @@ pub use agent_loop::{Agent, AgentDeps};
 pub use compaction::{CompactionResult, ContextCompactor};
 pub use context_monitor::{CompactionStrategy, ContextBreakdown, ContextMonitor};
 pub use heartbeat::{HeartbeatConfig, HeartbeatResult, HeartbeatRunner, spawn_heartbeat};
+pub use intent::{
+    ExecutionMode, ExecutionReceipt, ExecutionSide, IntentEnvelope, RiskLimitsPayload,
+    SimulatedFill, StrategyPayload, VerificationBackend, VerificationRecord, VerificationStatus,
+};
 pub use router::{MessageIntent, Router};
 pub use routine::{Routine, RoutineAction, RoutineRun, Trigger};
 pub use routine_engine::RoutineEngine;
