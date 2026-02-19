@@ -29,6 +29,7 @@ use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::{CompletionType, Editor, Helper};
+use serde::Deserialize;
 use termimad::MadSkin;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -50,6 +51,15 @@ const SLASH_COMMANDS: &[&str] = &[
     "/exit",
     "/debug",
     "/model",
+    "/positions",
+    "/exposure",
+    "/funding",
+    "/vault",
+    "/risk",
+    "/pause-agent",
+    "/resume-agent",
+    "/verify",
+    "/receipts",
     "/undo",
     "/redo",
     "/clear",
@@ -69,6 +79,41 @@ const SLASH_COMMANDS: &[&str] = &[
     "/thread",
     "/resume",
 ];
+
+/// Stable kind label for WS-2 runtime status payloads.
+const WS2_RUNTIME_STATUS_KIND: &str = "ws2_runtime_status";
+
+/// Transport envelope for WS-2 runtime status updates over `StatusUpdate::Status`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+struct Ws2RuntimeStatusPayload {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    version: Option<u8>,
+    #[serde(default)]
+    stage: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    intent: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    error: Option<Ws2RuntimeErrorPayload>,
+}
+
+/// Structured failure data for WS-2 runtime status events.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+struct Ws2RuntimeErrorPayload {
+    #[serde(default)]
+    domain: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    retryable: bool,
+    #[serde(default)]
+    message: String,
+}
 
 /// Rustyline helper for slash-command tab completion.
 struct ReplHelper;
@@ -240,6 +285,17 @@ fn print_help() {
     println!("  {c}/debug{r}             {d}toggle verbose output{r}");
     println!("  {c}/quit{r} {c}/exit{r}        {d}exit the repl{r}");
     println!();
+    println!("  {h}WS-2 Workflows{r}");
+    println!("  {c}/positions{r}         {d}positions workflow{r}");
+    println!("  {c}/exposure{r}          {d}exposure workflow{r}");
+    println!("  {c}/funding{r}           {d}funding workflow{r}");
+    println!("  {c}/vault{r}             {d}vault workflow{r}");
+    println!("  {c}/risk{r}              {d}risk workflow{r}");
+    println!("  {c}/pause-agent{r}       {d}pause runtime workflow{r}");
+    println!("  {c}/resume-agent{r}      {d}resume runtime workflow{r}");
+    println!("  {c}/verify <id>{r}       {d}verify receipt workflow{r}");
+    println!("  {c}/receipts <agent>{r}  {d}list receipt workflow{r}");
+    println!();
     println!("  {h}Conversation{r}");
     println!("  {c}/undo{r}              {d}undo the last turn{r}");
     println!("  {c}/redo{r}              {d}redo an undone turn{r}");
@@ -253,6 +309,107 @@ fn print_help() {
     println!("  {c}no{r} ({c}n{r})             {d}deny tool execution{r}");
     println!("  {c}always{r} ({c}a{r})         {d}approve for this session{r}");
     println!();
+}
+
+/// Decode `StatusUpdate::Status` JSON payloads for WS-2 runtime status.
+fn parse_ws2_runtime_status(msg: &str) -> Option<Ws2RuntimeStatusPayload> {
+    let payload: Ws2RuntimeStatusPayload = serde_json::from_str(msg).ok()?;
+    if payload.kind == WS2_RUNTIME_STATUS_KIND {
+        Some(payload)
+    } else {
+        None
+    }
+}
+
+fn ws2_stage_label(stage: &str) -> String {
+    match stage {
+        "intent" => "intent".to_string(),
+        "execution" => "execution".to_string(),
+        "verification" => "verification".to_string(),
+        _ => stage.replace('_', " "),
+    }
+}
+
+fn ws2_state_style(state: &str) -> (&'static str, &'static str, String) {
+    match state {
+        "started" => ("\u{25CB}", "\x1b[33m", "started".to_string()),
+        "completed" => ("\u{25CF}", "\x1b[32m", "completed".to_string()),
+        "failed" => ("\u{2717}", "\x1b[31m", "failed".to_string()),
+        "blocked" => ("\u{26D4}", "\x1b[31m", "blocked".to_string()),
+        "awaiting_input" => ("\u{23F3}", "\x1b[36m", "awaiting input".to_string()),
+        _ => ("\u{25CB}", "\x1b[90m", state.replace('_', " ")),
+    }
+}
+
+fn ws2_incident_style(domain: &str) -> (&'static str, &'static str) {
+    match domain {
+        "auth" => ("auth", "\x1b[33m"),
+        "channel" => ("channel", "\x1b[35m"),
+        "mcp" => ("mcp", "\x1b[36m"),
+        "verification" => ("verification", "\x1b[31m"),
+        _ => ("runtime", "\x1b[31m"),
+    }
+}
+
+fn build_ws2_incident_lines(error: &Ws2RuntimeErrorPayload) -> Vec<String> {
+    let (domain, color) = ws2_incident_style(&error.domain);
+    let code = if error.code.trim().is_empty() {
+        "runtime.unclassified"
+    } else {
+        error.code.as_str()
+    };
+    let message = if error.message.trim().is_empty() {
+        "No incident message provided".to_string()
+    } else {
+        truncate_for_preview(&error.message, CLI_STATUS_MAX)
+    };
+    let retryable = if error.retryable { "yes" } else { "no" };
+
+    vec![
+        format!("  {color}\u{26A0} incident {domain}\x1b[0m"),
+        format!("    \x1b[90mcode:\x1b[0m {code}"),
+        format!("    \x1b[90mretryable:\x1b[0m {retryable}"),
+        format!("    \x1b[90mmessage:\x1b[0m {message}"),
+    ]
+}
+
+fn build_ws2_runtime_status_lines(payload: &Ws2RuntimeStatusPayload) -> Vec<String> {
+    let mut lines = Vec::new();
+    let stage = ws2_stage_label(&payload.stage);
+    let (icon, color, state) = ws2_state_style(&payload.state);
+    let mut headline = format!("  {color}{icon} {stage}: {state}\x1b[0m");
+
+    if let Some(intent) = payload.intent.as_ref().filter(|value| !value.trim().is_empty()) {
+        headline.push_str(&format!(" \x1b[90m({intent})\x1b[0m"));
+    }
+    lines.push(headline);
+
+    if let Some(version) = payload.version
+        && version != 1
+    {
+        lines.push(format!(
+            "    \x1b[90mstatus payload version: {version}\x1b[0m"
+        ));
+    }
+
+    if let Some(detail) = payload.detail.as_ref().filter(|value| !value.trim().is_empty()) {
+        lines.push(format!(
+            "    \x1b[90m{}\x1b[0m",
+            truncate_for_preview(detail, CLI_STATUS_MAX)
+        ));
+    }
+
+    if let Some(error) = &payload.error {
+        lines.extend(build_ws2_incident_lines(error));
+    }
+
+    lines
+}
+
+fn render_ws2_runtime_status(payload: &Ws2RuntimeStatusPayload) {
+    for line in build_ws2_runtime_status_lines(payload) {
+        eprintln!("{line}");
+    }
 }
 
 /// Get the history file path (~/.liquidclaw/history).
@@ -458,7 +615,9 @@ impl Channel for ReplChannel {
                 );
             }
             StatusUpdate::Status(msg) => {
-                if debug || msg.contains("approval") || msg.contains("Approval") {
+                if let Some(payload) = parse_ws2_runtime_status(&msg) {
+                    render_ws2_runtime_status(&payload);
+                } else if debug || msg.contains("approval") || msg.contains("Approval") {
                     let display = truncate_for_preview(&msg, CLI_STATUS_MAX);
                     eprintln!("  \x1b[90m{display}\x1b[0m");
                 }
@@ -571,5 +730,55 @@ impl Channel for ReplChannel {
 
     async fn shutdown(&self) -> Result<(), ChannelError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ws2_runtime_status_payload() {
+        let payload = parse_ws2_runtime_status(
+            r#"{"kind":"ws2_runtime_status","version":1,"stage":"execution","state":"started","intent":"command.positions","detail":"Dispatching command handler"}"#,
+        )
+        .expect("ws2 payload should parse");
+
+        assert_eq!(payload.stage, "execution");
+        assert_eq!(payload.state, "started");
+        assert_eq!(payload.intent.as_deref(), Some("command.positions"));
+    }
+
+    #[test]
+    fn ignores_non_ws2_status_payloads() {
+        let payload = parse_ws2_runtime_status(r#"{"kind":"other_status","stage":"execution"}"#);
+        assert!(payload.is_none());
+    }
+
+    #[test]
+    fn formats_structured_incident_lines() {
+        let payload = Ws2RuntimeStatusPayload {
+            kind: WS2_RUNTIME_STATUS_KIND.to_string(),
+            version: Some(1),
+            stage: "verification".to_string(),
+            state: "failed".to_string(),
+            intent: Some("chat.message".to_string()),
+            detail: Some("Verification blocked".to_string()),
+            error: Some(Ws2RuntimeErrorPayload {
+                domain: "verification".to_string(),
+                code: "verification.safety_failed".to_string(),
+                retryable: false,
+                message: "Validation failed: policy violation".to_string(),
+            }),
+        };
+
+        let lines = build_ws2_runtime_status_lines(&payload);
+        let rendered = lines.join("\n");
+
+        assert!(rendered.contains("verification: failed"));
+        assert!(rendered.contains("incident verification"));
+        assert!(rendered.contains("code:"));
+        assert!(rendered.contains("retryable:"));
+        assert!(rendered.contains("message:"));
     }
 }
