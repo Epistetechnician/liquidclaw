@@ -21,6 +21,6 @@ pub use builder::{
     LlmSoftwareBuilder, SoftwareBuilder, SoftwareType, Template, TemplateEngine, TemplateType,
     TestCase, TestHarness, TestResult, TestSuite, ValidationError, ValidationResult, WasmValidator,
 };
-pub use hyperliquid::HyperliquidExecuteTool;
+pub use hyperliquid::{HYPERLIQUID_EXECUTE_TOOL_NAME, HyperliquidExecuteTool};
 pub use registry::ToolRegistry;
 pub use tool::{Tool, ToolDomain, ToolError, ToolOutput};
