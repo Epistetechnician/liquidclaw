@@ -249,6 +249,8 @@ Acceptance:
 
 - Intent accepted -> execution simulated -> receipt persisted in a deterministic and queryable chain.
 
+MS-4 status (2026-02-19): WS-3 delivery was hardened with explicit artifact validation controls, deterministic execution/verification hash propagation at bridge boundaries, and stage-ordered route behavior (intent -> execution -> verification) with lifecycle-oriented run lookups.
+
 ## WS-4: Verifiable Trading Vault Pipeline
 
 ### WS-4.1 Vault and Funding Integration

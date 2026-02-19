@@ -49,7 +49,7 @@ Out of scope:
 5. Verification service writes `VerificationRecord` with EigenCloud primary path.
 6. LiquidClaw persists receipt and verification references and streams lifecycle updates.
 
-## 6. Public Interfaces (MS-3 Implemented)
+## 6. Public Interfaces (MS-4 Updated)
 
 HyperClaw routes:
 - `app/api/liquidclaw/intents/route.ts` (`POST`)
@@ -67,12 +67,18 @@ Shared runtime types:
 - `ExecutionReceipt { receipt_id, intent_id, mode, symbol, side, notional, price_ref, simulated_fills, decision_hash, created_at }`
 - `VerificationRecord { verification_id, receipt_id, backend, proof_ref, status, verified_at }`
 
+Bridge payload extensions (MS-4):
+- `ExecutionReceiptBridge { ...ExecutionReceipt, intent_hash, receipt_hash }`
+- `VerificationRecordBridge { ...VerificationRecord, verification_hash }`
+- `RunLifecycle { run_id, lookup.kind, lifecycle, stage.intent|execution|verification }`
+
 Current REPL command/status surface (delivered in WS-2):
 - Crypto workflow commands: `/positions`, `/exposure`, `/funding`, `/vault`, `/risk`, `/pause-agent`, `/resume-agent`, `/verify <receipt-id>`, `/receipts <agent-id>`.
 - Alias/canonicalization support for command variants (for example `/pos`, `/fund`, `/pauseagent`, `/verify-receipt`, `/receipt-log`).
 - Unknown slash commands return typo-tolerant suggestions and `/help` guidance.
 - Runtime status events are emitted and rendered as structured staged payloads (`intent`, `execution`, `verification`) with typed incidents for `auth`, `channel`, `mcp`, and `verification`.
 - WS-2 command handlers are deterministic workflow surface/diagnostic controls; execution/verification data-plane integration remains in WS-3 through WS-5 scope.
+- Bridge routes enforce stage ordering and deterministic hash continuity so operators can resolve runs consistently by intent, receipt, or verification identifiers.
 
 ## 7. Security and Sovereignty Requirements
 
@@ -110,6 +116,7 @@ HyperClaw:
 - [x] WS-2: REPL crypto command surface and alias canonicalization.
 - [x] WS-2: Unknown slash command typo-suggestion flow.
 - [x] WS-2: Structured runtime stage/incident status rendering in REPL.
+- [x] MS-4: Intent/execution/verification bridge hardening (deterministic hash propagation, stage gating, lifecycle lookup semantics).
 - [ ] Hyperliquid-first onboarding prompts.
 - [ ] Signer/policy configuration gates for live execution.
 - [x] Verifiable action ledger and intent receipts as first-class runtime artifacts.
