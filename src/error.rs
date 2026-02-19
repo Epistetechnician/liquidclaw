@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use uuid::Uuid;
 
 /// Top-level error type for the agent.
@@ -48,6 +49,126 @@ pub enum Error {
 
     #[error("Worker error: {0}")]
     Worker(#[from] WorkerError),
+}
+
+/// Runtime pipeline stage for WS-2 status reporting.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeStage {
+    Intent,
+    Execution,
+    Verification,
+}
+
+/// Runtime stage state for WS-2 status reporting.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeStageState {
+    Started,
+    Completed,
+    Failed,
+    Blocked,
+    AwaitingInput,
+}
+
+/// Structured failure domains for REPL/web incident surface integration.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeErrorDomain {
+    Auth,
+    Channel,
+    Mcp,
+    Verification,
+    Unknown,
+}
+
+/// Structured runtime error payload for status events.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RuntimeErrorPayload {
+    pub domain: RuntimeErrorDomain,
+    pub code: &'static str,
+    pub retryable: bool,
+    pub message: String,
+}
+
+impl RuntimeErrorPayload {
+    fn new(
+        domain: RuntimeErrorDomain,
+        code: &'static str,
+        retryable: bool,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            domain,
+            code,
+            retryable,
+            message: message.into(),
+        }
+    }
+}
+
+/// Structured runtime status payload encoded into `StatusUpdate::Status`.
+///
+/// Channels currently transport free-form status strings. This envelope keeps
+/// wire compatibility while giving REPL/web consumers a stable, parseable
+/// payload shape for staged status and incident handling.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RuntimeStatusPayload {
+    pub kind: &'static str,
+    pub version: u8,
+    pub stage: RuntimeStage,
+    pub state: RuntimeStageState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RuntimeErrorPayload>,
+}
+
+impl RuntimeStatusPayload {
+    const KIND: &'static str = "ws2_runtime_status";
+    const VERSION: u8 = 1;
+
+    pub fn new(stage: RuntimeStage, state: RuntimeStageState) -> Self {
+        Self {
+            kind: Self::KIND,
+            version: Self::VERSION,
+            stage,
+            state,
+            intent: None,
+            detail: None,
+            error: None,
+        }
+    }
+
+    pub fn with_intent(mut self, intent: impl Into<String>) -> Self {
+        self.intent = Some(intent.into());
+        self
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn with_error(mut self, error: RuntimeErrorPayload) -> Self {
+        self.error = Some(error);
+        self
+    }
+
+    /// Serialize for transport over existing string-only status channels.
+    pub fn to_status_line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| {
+            format!(
+                "{{\"kind\":\"{}\",\"version\":{},\"stage\":\"{:?}\",\"state\":\"{:?}\"}}",
+                Self::KIND,
+                Self::VERSION,
+                self.stage,
+                self.state
+            )
+        })
+    }
 }
 
 /// Configuration-related errors.
@@ -365,5 +486,382 @@ pub enum WorkerError {
     MissingToken,
 }
 
+fn is_mcp_related(value: &str) -> bool {
+    value.to_ascii_lowercase().contains("mcp")
+}
+
+impl LlmError {
+    fn to_runtime_error_payload(&self) -> RuntimeErrorPayload {
+        match self {
+            Self::AuthFailed { provider } => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Auth,
+                "auth.provider_failed",
+                false,
+                format!("Authentication failed for provider {}", provider),
+            ),
+            Self::SessionExpired { provider } => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Auth,
+                "auth.session_expired",
+                true,
+                format!("Session expired for provider {}", provider),
+            ),
+            Self::SessionRenewalFailed { provider, reason } => {
+                if is_mcp_related(provider) || is_mcp_related(reason) {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Mcp,
+                        "mcp.session_renewal_failed",
+                        true,
+                        self.to_string(),
+                    )
+                } else {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Auth,
+                        "auth.session_renewal_failed",
+                        true,
+                        self.to_string(),
+                    )
+                }
+            }
+            Self::RequestFailed { provider, reason } => {
+                if is_mcp_related(provider) || is_mcp_related(reason) {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Mcp,
+                        "mcp.request_failed",
+                        true,
+                        self.to_string(),
+                    )
+                } else {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Channel,
+                        "channel.request_failed",
+                        true,
+                        self.to_string(),
+                    )
+                }
+            }
+            Self::RateLimited { provider, .. } => {
+                if is_mcp_related(provider) {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Mcp,
+                        "mcp.rate_limited",
+                        true,
+                        self.to_string(),
+                    )
+                } else {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Channel,
+                        "channel.rate_limited",
+                        true,
+                        self.to_string(),
+                    )
+                }
+            }
+            Self::InvalidResponse { provider, reason } => {
+                if is_mcp_related(provider) || is_mcp_related(reason) {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Mcp,
+                        "mcp.invalid_response",
+                        false,
+                        self.to_string(),
+                    )
+                } else {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Verification,
+                        "verification.invalid_response",
+                        false,
+                        self.to_string(),
+                    )
+                }
+            }
+            Self::ContextLengthExceeded { .. } => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Verification,
+                "verification.context_length_exceeded",
+                false,
+                self.to_string(),
+            ),
+            Self::ModelNotAvailable { .. } => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Verification,
+                "verification.model_not_available",
+                false,
+                self.to_string(),
+            ),
+            Self::Http(_) => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Channel,
+                "channel.http_error",
+                true,
+                self.to_string(),
+            ),
+            Self::Json(_) => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Verification,
+                "verification.json_error",
+                false,
+                self.to_string(),
+            ),
+            Self::Io(_) => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Channel,
+                "channel.io_error",
+                true,
+                self.to_string(),
+            ),
+        }
+    }
+}
+
+impl Error {
+    /// Map runtime errors into a structured surface for status/event consumers.
+    pub fn to_runtime_error_payload(&self) -> RuntimeErrorPayload {
+        match self {
+            Self::Channel(err) => match err {
+                ChannelError::AuthFailed { .. } => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Auth,
+                    "auth.channel_failed",
+                    false,
+                    err.to_string(),
+                ),
+                ChannelError::StartupFailed { .. } => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.startup_failed",
+                    false,
+                    err.to_string(),
+                ),
+                ChannelError::Disconnected { .. } => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.disconnected",
+                    true,
+                    err.to_string(),
+                ),
+                ChannelError::SendFailed { .. } => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.send_failed",
+                    true,
+                    err.to_string(),
+                ),
+                ChannelError::InvalidMessage(_) => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.invalid_message",
+                    false,
+                    err.to_string(),
+                ),
+                ChannelError::RateLimited { .. } => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.rate_limited",
+                    true,
+                    err.to_string(),
+                ),
+                ChannelError::Http(_) => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.http_error",
+                    true,
+                    err.to_string(),
+                ),
+                ChannelError::HealthCheckFailed { .. } => RuntimeErrorPayload::new(
+                    RuntimeErrorDomain::Channel,
+                    "channel.health_check_failed",
+                    true,
+                    err.to_string(),
+                ),
+            },
+            Self::Llm(err) => err.to_runtime_error_payload(),
+            Self::Tool(err) => match err {
+                ToolError::AuthRequired { name } => {
+                    let code = if is_mcp_related(name) {
+                        "auth.mcp_required"
+                    } else {
+                        "auth.tool_required"
+                    };
+                    RuntimeErrorPayload::new(RuntimeErrorDomain::Auth, code, false, err.to_string())
+                }
+                ToolError::NotFound { name } => {
+                    if is_mcp_related(name) {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Mcp,
+                            "mcp.tool_not_found",
+                            false,
+                            err.to_string(),
+                        )
+                    } else {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Unknown,
+                            "runtime.tool_not_found",
+                            false,
+                            err.to_string(),
+                        )
+                    }
+                }
+                ToolError::ExecutionFailed { name, reason } => {
+                    if is_mcp_related(name) || is_mcp_related(reason) {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Mcp,
+                            "mcp.execution_failed",
+                            true,
+                            err.to_string(),
+                        )
+                    } else {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Unknown,
+                            "runtime.tool_execution_failed",
+                            true,
+                            err.to_string(),
+                        )
+                    }
+                }
+                ToolError::InvalidParameters { name, reason } => {
+                    if is_mcp_related(name) || is_mcp_related(reason) {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Mcp,
+                            "mcp.invalid_parameters",
+                            false,
+                            err.to_string(),
+                        )
+                    } else {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Verification,
+                            "verification.invalid_parameters",
+                            false,
+                            err.to_string(),
+                        )
+                    }
+                }
+                ToolError::Disabled { name, reason } => {
+                    if is_mcp_related(name) || is_mcp_related(reason) {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Mcp,
+                            "mcp.disabled",
+                            false,
+                            err.to_string(),
+                        )
+                    } else {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Unknown,
+                            "runtime.tool_disabled",
+                            false,
+                            err.to_string(),
+                        )
+                    }
+                }
+                ToolError::Timeout { name, .. } => {
+                    if is_mcp_related(name) {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Mcp,
+                            "mcp.timeout",
+                            true,
+                            err.to_string(),
+                        )
+                    } else {
+                        RuntimeErrorPayload::new(
+                            RuntimeErrorDomain::Unknown,
+                            "runtime.tool_timeout",
+                            true,
+                            err.to_string(),
+                        )
+                    }
+                }
+                ToolError::Sandbox { .. } | ToolError::BuilderFailed(_) => {
+                    RuntimeErrorPayload::new(
+                        RuntimeErrorDomain::Unknown,
+                        "runtime.tool_runtime_error",
+                        false,
+                        err.to_string(),
+                    )
+                }
+            },
+            Self::Safety(err) => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Verification,
+                "verification.safety_failed",
+                false,
+                err.to_string(),
+            ),
+            Self::Evaluation(err) => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Verification,
+                "verification.evaluation_failed",
+                false,
+                err.to_string(),
+            ),
+            _ => RuntimeErrorPayload::new(
+                RuntimeErrorDomain::Unknown,
+                "runtime.unclassified",
+                false,
+                self.to_string(),
+            ),
+        }
+    }
+
+    /// Build a failed runtime status payload from this error.
+    pub fn to_runtime_status_payload(&self, stage: RuntimeStage) -> RuntimeStatusPayload {
+        RuntimeStatusPayload::new(stage, RuntimeStageState::Failed)
+            .with_detail(self.to_string())
+            .with_error(self.to_runtime_error_payload())
+    }
+}
+
 /// Result type alias for the agent.
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_auth_errors_for_llm_sessions() {
+        let err = Error::from(LlmError::SessionExpired {
+            provider: "nearai".to_string(),
+        });
+        let payload = err.to_runtime_error_payload();
+
+        assert_eq!(payload.domain, RuntimeErrorDomain::Auth);
+        assert_eq!(payload.code, "auth.session_expired");
+        assert!(payload.retryable);
+    }
+
+    #[test]
+    fn maps_channel_errors() {
+        let err = Error::from(ChannelError::Disconnected {
+            name: "repl".to_string(),
+            reason: "socket closed".to_string(),
+        });
+        let payload = err.to_runtime_error_payload();
+
+        assert_eq!(payload.domain, RuntimeErrorDomain::Channel);
+        assert_eq!(payload.code, "channel.disconnected");
+        assert!(payload.retryable);
+    }
+
+    #[test]
+    fn maps_mcp_tool_failures() {
+        let err = Error::from(ToolError::ExecutionFailed {
+            name: "mcp_notion_query".to_string(),
+            reason: "upstream timeout".to_string(),
+        });
+        let payload = err.to_runtime_error_payload();
+
+        assert_eq!(payload.domain, RuntimeErrorDomain::Mcp);
+        assert_eq!(payload.code, "mcp.execution_failed");
+    }
+
+    #[test]
+    fn maps_verification_failures() {
+        let err = Error::from(SafetyError::ValidationFailed {
+            reason: "position size exceeds policy".to_string(),
+        });
+        let payload = err.to_runtime_error_payload();
+
+        assert_eq!(payload.domain, RuntimeErrorDomain::Verification);
+        assert_eq!(payload.code, "verification.safety_failed");
+        assert!(!payload.retryable);
+    }
+
+    #[test]
+    fn serializes_runtime_status_payload() {
+        let payload =
+            RuntimeStatusPayload::new(RuntimeStage::Execution, RuntimeStageState::Started)
+                .with_intent("trade.execute")
+                .with_detail("dispatching tools");
+        let encoded = payload.to_status_line();
+        let value: serde_json::Value = serde_json::from_str(&encoded).expect("valid json");
+
+        assert_eq!(value["kind"], "ws2_runtime_status");
+        assert_eq!(value["stage"], "execution");
+        assert_eq!(value["state"], "started");
+        assert_eq!(value["intent"], "trade.execute");
+    }
+}
