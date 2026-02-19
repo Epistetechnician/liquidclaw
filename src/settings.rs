@@ -121,6 +121,11 @@ pub struct Settings {
     #[serde(default)]
     pub verification_backend: VerificationBackendSettings,
 
+    // === Step 11: Intent Runtime ===
+    /// Deterministic intent/execution/verification artifact settings.
+    #[serde(default)]
+    pub intent_runtime: IntentRuntimeSettings,
+
     // === Advanced Settings (not asked during setup, editable via CLI) ===
     /// Agent behavior configuration.
     #[serde(default)]
@@ -508,6 +513,49 @@ impl Default for VerificationBackendSettings {
             fallback_signing_key_id: None,
             fallback_chain_path: None,
             fallback_require_signed_receipts: true,
+        }
+    }
+}
+
+/// Intent runtime settings for WS-3 typed artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntentRuntimeSettings {
+    /// Contract/schema version used by runtime artifacts.
+    #[serde(default = "default_intent_contract_version")]
+    pub contract_version: String,
+
+    /// Hash algorithm used for artifact fingerprinting.
+    #[serde(default = "default_intent_hash_algorithm")]
+    pub hash_algorithm: String,
+
+    /// Whether deterministic serialization is required before hashing.
+    #[serde(default = "default_true")]
+    pub deterministic_serialization: bool,
+
+    /// Default execution mode for intents: "paper" or "live".
+    #[serde(default = "default_intent_default_execution_mode")]
+    pub default_execution_mode: String,
+}
+
+fn default_intent_contract_version() -> String {
+    "v1".to_string()
+}
+
+fn default_intent_hash_algorithm() -> String {
+    "blake3".to_string()
+}
+
+fn default_intent_default_execution_mode() -> String {
+    "paper".to_string()
+}
+
+impl Default for IntentRuntimeSettings {
+    fn default() -> Self {
+        Self {
+            contract_version: default_intent_contract_version(),
+            hash_algorithm: default_intent_hash_algorithm(),
+            deterministic_serialization: true,
+            default_execution_mode: default_intent_default_execution_mode(),
         }
     }
 }
@@ -1290,6 +1338,35 @@ mod tests {
         assert!(!settings.embeddings.enabled);
         assert_eq!(settings.embeddings.provider, "nearai");
         assert_eq!(settings.embeddings.model, "text-embedding-3-small");
+    }
+
+    #[test]
+    fn test_intent_runtime_defaults() {
+        let settings = Settings::default();
+        assert_eq!(settings.intent_runtime.contract_version, "v1");
+        assert_eq!(settings.intent_runtime.hash_algorithm, "blake3");
+        assert!(settings.intent_runtime.deterministic_serialization);
+        assert_eq!(settings.intent_runtime.default_execution_mode, "paper");
+    }
+
+    #[test]
+    fn test_intent_runtime_round_trip() {
+        let settings = Settings {
+            intent_runtime: IntentRuntimeSettings {
+                contract_version: "v2".to_string(),
+                hash_algorithm: "sha256".to_string(),
+                deterministic_serialization: false,
+                default_execution_mode: "live".to_string(),
+            },
+            ..Default::default()
+        };
+
+        let map = settings.to_db_map();
+        let restored = Settings::from_db_map(&map);
+        assert_eq!(restored.intent_runtime.contract_version, "v2");
+        assert_eq!(restored.intent_runtime.hash_algorithm, "sha256");
+        assert!(!restored.intent_runtime.deterministic_serialization);
+        assert_eq!(restored.intent_runtime.default_execution_mode, "live");
     }
 
     #[test]
