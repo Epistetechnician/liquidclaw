@@ -22,6 +22,7 @@ use crate::tools::builtin::{
     SkillListTool, SkillRemoveTool, SkillSearchTool, TimeTool, ToolActivateTool, ToolAuthTool,
     ToolInstallTool, ToolListTool, ToolRemoveTool, ToolSearchTool, WriteFileTool,
 };
+use crate::tools::hyperliquid::HyperliquidExecuteTool;
 use crate::tools::tool::{Tool, ToolDomain};
 use crate::tools::wasm::{
     Capabilities, OAuthRefreshConfig, ResourceLimits, WasmError, WasmStorageError, WasmToolRuntime,
@@ -37,6 +38,7 @@ const PROTECTED_TOOL_NAMES: &[&str] = &[
     "time",
     "json",
     "http",
+    "hyperliquid_execute",
     "shell",
     "read_file",
     "write_file",
@@ -177,6 +179,7 @@ impl ToolRegistry {
         self.register_sync(Arc::new(TimeTool));
         self.register_sync(Arc::new(JsonTool));
         self.register_sync(Arc::new(HttpTool::new()));
+        self.register_sync(Arc::new(HyperliquidExecuteTool::new()));
 
         tracing::info!("Registered {} built-in tools", self.count());
     }
@@ -184,7 +187,7 @@ impl ToolRegistry {
     /// Register only orchestrator-domain tools (safe for the main process).
     ///
     /// This registers tools that don't touch the filesystem or run shell commands:
-    /// echo, time, json, http. Use this when `allow_local_tools = false` and
+    /// echo, time, json, http, hyperliquid_execute. Use this when `allow_local_tools = false` and
     /// container-domain tools should only be available inside sandboxed containers.
     pub fn register_orchestrator_tools(&self) {
         self.register_builtin_tools();
