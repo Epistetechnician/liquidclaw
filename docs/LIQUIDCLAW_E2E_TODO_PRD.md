@@ -211,7 +211,7 @@ Acceptance:
 
 ### WS-3.1 Intent Contracts in LiquidClaw
 
-- [ ] Introduce typed runtime artifacts:
+- [x] Introduce typed runtime artifacts:
   - `IntentEnvelope`
   - `ExecutionReceipt`
   - `VerificationRecord`
@@ -219,13 +219,13 @@ Acceptance:
 
 ### WS-3.2 Hyperliquid Tool Surface
 
-- [ ] Implement `src/tools/hyperliquid.rs` with paper execution primitives and deterministic serialization.
-- [ ] Register tool in runtime registry and command surfaces.
+- [x] Implement `src/tools/hyperliquid.rs` with paper execution primitives and deterministic serialization.
+- [x] Register tool in runtime registry and command surfaces.
   - Files: `src/tools/mod.rs`, `src/tools/registry.rs`, `src/tools/hyperliquid.rs` (new)
 
 ### WS-3.3 HyperClaw Bridge Endpoints
 
-- [ ] Add dedicated bridge routes:
+- [x] Add dedicated bridge routes:
   - `../hyperClaw/app/api/liquidclaw/intents/route.ts`
   - `../hyperClaw/app/api/liquidclaw/execute/route.ts`
   - `../hyperClaw/app/api/liquidclaw/verify/route.ts`

@@ -49,7 +49,7 @@ Out of scope:
 5. Verification service writes `VerificationRecord` with EigenCloud primary path.
 6. LiquidClaw persists receipt and verification references and streams lifecycle updates.
 
-## 6. Public Interfaces (Planned)
+## 6. Public Interfaces (MS-3 Implemented)
 
 HyperClaw routes:
 - `app/api/liquidclaw/intents/route.ts` (`POST`)
@@ -59,8 +59,8 @@ HyperClaw routes:
 
 LiquidClaw modules:
 - `src/tools/hyperliquid.rs` (Hyperliquid tool interface)
-- `src/agent/attestation.rs` (verification client + fallback)
-- `src/channels/http.rs` (intent ingress and run-status endpoints)
+- `src/agent/intent.rs` (typed intent, execution, and verification artifacts)
+- `src/settings.rs` (intent runtime configuration surface)
 
 Shared runtime types:
 - `IntentEnvelope { intent_id, agent_id, user_id, strategy, risk_limits, market_context_hash, created_at }`
@@ -102,7 +102,7 @@ HyperClaw:
 - [ ] MS-0 Track D: Embeddings endpoint preflight probe + non-200 downgrade path.
 - [ ] Hyperliquid-first onboarding prompts.
 - [ ] Signer/policy configuration gates for live execution.
-- [ ] Verifiable action ledger and intent receipts as first-class runtime artifacts.
+- [x] Verifiable action ledger and intent receipts as first-class runtime artifacts.
 - [ ] Hyperliquid-specific status/doctor checks.
 - [ ] Integration tests for market data, order intents, and verification chain.
 
