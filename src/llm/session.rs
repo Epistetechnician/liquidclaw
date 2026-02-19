@@ -52,6 +52,17 @@ pub fn default_session_path() -> PathBuf {
 
 const SESSION_DB_KEY: &str = "nearai.session_token";
 const LEGACY_SESSION_DB_KEY: &str = "nearai.session";
+const AUTH_ERR_VALIDATION_REQUEST: &str = "auth.validation_request_failed";
+const AUTH_ERR_VALIDATION_FAILED: &str = "auth.validation_failed";
+const AUTH_ERR_CALLBACK_BIND: &str = "auth.callback_bind_failed";
+const AUTH_ERR_STDIN_READ: &str = "auth.stdin_read_failed";
+const AUTH_ERR_CHOICE_INVALID: &str = "auth.invalid_choice";
+const AUTH_ERR_CALLBACK_FAILED: &str = "auth.callback_failed";
+const AUTH_ERR_WALLET_UNSUPPORTED: &str = "auth.near_wallet_unsupported";
+
+fn coded_auth_reason(code: &str, detail: impl std::fmt::Display) -> String {
+    format!("{}: {}", code, detail)
+}
 
 fn normalize_session_token(raw: &str) -> Result<String, String> {
     let token = raw.trim();
@@ -246,7 +257,7 @@ impl SessionManager {
             .await
             .map_err(|e| LlmError::SessionRenewalFailed {
                 provider: "nearai".to_string(),
-                reason: format!("Validation request failed: {}", e),
+                reason: coded_auth_reason(AUTH_ERR_VALIDATION_REQUEST, e),
             })?;
 
         if response.status().is_success() {
@@ -263,7 +274,10 @@ impl SessionManager {
         let body = response.text().await.unwrap_or_default();
         Err(LlmError::SessionRenewalFailed {
             provider: "nearai".to_string(),
-            reason: format!("Validation failed: HTTP {}: {}", status, body),
+            reason: coded_auth_reason(
+                AUTH_ERR_VALIDATION_FAILED,
+                format!("HTTP {}: {}", status, body),
+            ),
         })
     }
 
@@ -291,7 +305,7 @@ impl SessionManager {
             .await
             .map_err(|e| LlmError::SessionRenewalFailed {
                 provider: "nearai".to_string(),
-                reason: e.to_string(),
+                reason: coded_auth_reason(AUTH_ERR_CALLBACK_BIND, e),
             })?;
 
         let callback_url = format!("http://127.0.0.1:{}", OAUTH_CALLBACK_PORT);
@@ -321,7 +335,7 @@ impl SessionManager {
             .read_line(&mut choice)
             .map_err(|e| LlmError::SessionRenewalFailed {
                 provider: "nearai".to_string(),
-                reason: format!("Failed to read input: {}", e),
+                reason: coded_auth_reason(AUTH_ERR_STDIN_READ, e),
             })?;
 
         let (auth_provider, auth_url) = match choice.trim() {
@@ -347,13 +361,19 @@ impl SessionManager {
                 println!("Please use GitHub or Google for now.");
                 return Err(LlmError::SessionRenewalFailed {
                     provider: "nearai".to_string(),
-                    reason: "NEAR Wallet auth not yet implemented".to_string(),
+                    reason: coded_auth_reason(
+                        AUTH_ERR_WALLET_UNSUPPORTED,
+                        "NEAR Wallet auth not yet implemented",
+                    ),
                 });
             }
             _ => {
                 return Err(LlmError::SessionRenewalFailed {
                     provider: "nearai".to_string(),
-                    reason: format!("Invalid choice: {}", choice.trim()),
+                    reason: coded_auth_reason(
+                        AUTH_ERR_CHOICE_INVALID,
+                        format!("Invalid choice: {}", choice.trim()),
+                    ),
                 });
             }
         };
@@ -380,7 +400,7 @@ impl SessionManager {
                 .await
                 .map_err(|e| LlmError::SessionRenewalFailed {
                     provider: "nearai".to_string(),
-                    reason: e.to_string(),
+                    reason: coded_auth_reason(AUTH_ERR_CALLBACK_FAILED, e),
                 })?;
 
         let auth_provider = Some(auth_provider.to_string());

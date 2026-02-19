@@ -31,6 +31,22 @@ pub enum MessageIntent {
     Unknown,
 }
 
+impl MessageIntent {
+    /// Stable status label for WS-2 runtime status payloads.
+    pub fn status_label(&self) -> String {
+        match self {
+            Self::CreateJob { .. } => "job.create".to_string(),
+            Self::CheckJobStatus { .. } => "job.status".to_string(),
+            Self::CancelJob { .. } => "job.cancel".to_string(),
+            Self::ListJobs { .. } => "job.list".to_string(),
+            Self::HelpJob { .. } => "job.help".to_string(),
+            Self::Chat { .. } => "chat.message".to_string(),
+            Self::Command { command, .. } => format!("command.{}", command),
+            Self::Unknown => "intent.unknown".to_string(),
+        }
+    }
+}
+
 /// Routes messages to appropriate handlers based on explicit commands.
 ///
 /// For natural language messages, use `IntentClassifier` instead.
@@ -196,5 +212,19 @@ mod tests {
             }
             _ => panic!("Expected ListJobs intent"),
         }
+    }
+
+    #[test]
+    fn test_status_label() {
+        let intent = MessageIntent::CheckJobStatus {
+            job_id: Some("abc-123".to_string()),
+        };
+        assert_eq!(intent.status_label(), "job.status");
+
+        let cmd = MessageIntent::Command {
+            command: "tools".to_string(),
+            args: vec![],
+        };
+        assert_eq!(cmd.status_label(), "command.tools");
     }
 }
