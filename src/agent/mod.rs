@@ -38,8 +38,10 @@ pub use compaction::{CompactionResult, ContextCompactor};
 pub use context_monitor::{CompactionStrategy, ContextBreakdown, ContextMonitor};
 pub use heartbeat::{HeartbeatConfig, HeartbeatResult, HeartbeatRunner, spawn_heartbeat};
 pub use intent::{
-    ExecutionMode, ExecutionReceipt, ExecutionSide, IntentEnvelope, RiskLimitsPayload,
-    SimulatedFill, StrategyPayload, VerificationBackend, VerificationRecord, VerificationStatus,
+    ArtifactValidationError, ExecutionMode, ExecutionReceipt, ExecutionSide,
+    INTENT_ARTIFACT_CONTRACT_VERSION, INTENT_ARTIFACT_HASH_ALGORITHM, IntentEnvelope,
+    RiskLimitsPayload, SimulatedFill, StrategyPayload, VerificationBackend, VerificationRecord,
+    VerificationStatus,
 };
 pub use router::{MessageIntent, Router};
 pub use routine::{Routine, RoutineAction, RoutineRun, Trigger};

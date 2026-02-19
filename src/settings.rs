@@ -535,6 +535,14 @@ pub struct IntentRuntimeSettings {
     /// Default execution mode for intents: "paper" or "live".
     #[serde(default = "default_intent_default_execution_mode")]
     pub default_execution_mode: String,
+
+    /// Enforce runtime validation on typed artifacts before persistence/streaming.
+    #[serde(default = "default_true")]
+    pub enforce_artifact_validation: bool,
+
+    /// Reject nil UUID identifiers in intent/execution/verification artifacts.
+    #[serde(default = "default_true")]
+    pub reject_nil_identifiers: bool,
 }
 
 fn default_intent_contract_version() -> String {
@@ -556,6 +564,8 @@ impl Default for IntentRuntimeSettings {
             hash_algorithm: default_intent_hash_algorithm(),
             deterministic_serialization: true,
             default_execution_mode: default_intent_default_execution_mode(),
+            enforce_artifact_validation: true,
+            reject_nil_identifiers: true,
         }
     }
 }
@@ -1347,6 +1357,8 @@ mod tests {
         assert_eq!(settings.intent_runtime.hash_algorithm, "blake3");
         assert!(settings.intent_runtime.deterministic_serialization);
         assert_eq!(settings.intent_runtime.default_execution_mode, "paper");
+        assert!(settings.intent_runtime.enforce_artifact_validation);
+        assert!(settings.intent_runtime.reject_nil_identifiers);
     }
 
     #[test]
@@ -1357,6 +1369,8 @@ mod tests {
                 hash_algorithm: "sha256".to_string(),
                 deterministic_serialization: false,
                 default_execution_mode: "live".to_string(),
+                enforce_artifact_validation: false,
+                reject_nil_identifiers: false,
             },
             ..Default::default()
         };
@@ -1367,6 +1381,8 @@ mod tests {
         assert_eq!(restored.intent_runtime.hash_algorithm, "sha256");
         assert!(!restored.intent_runtime.deterministic_serialization);
         assert_eq!(restored.intent_runtime.default_execution_mode, "live");
+        assert!(!restored.intent_runtime.enforce_artifact_validation);
+        assert!(!restored.intent_runtime.reject_nil_identifiers);
     }
 
     #[test]
