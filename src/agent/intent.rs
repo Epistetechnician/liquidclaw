@@ -7,11 +7,50 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Runtime contract version for intent/execution/verification artifacts.
+pub const INTENT_ARTIFACT_CONTRACT_VERSION: &str = "v1";
+
+/// Hash algorithm used for deterministic artifact digests.
+pub const INTENT_ARTIFACT_HASH_ALGORITHM: &str = "blake3";
+
 /// Structured strategy payload attached to an intent.
 pub type StrategyPayload = BTreeMap<String, serde_json::Value>;
 
 /// Structured risk-limit payload attached to an intent.
 pub type RiskLimitsPayload = BTreeMap<String, serde_json::Value>;
+
+/// Validation failures for intent pipeline artifacts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactValidationError {
+    EmptyField(&'static str),
+    NilIdentifier(&'static str),
+    NonPositiveNumber(&'static str),
+    InvalidHash(&'static str),
+}
+
+impl std::fmt::Display for ArtifactValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyField(name) => write!(f, "{} cannot be empty", name),
+            Self::NilIdentifier(name) => write!(f, "{} cannot be nil UUID", name),
+            Self::NonPositiveNumber(name) => write!(f, "{} must be greater than zero", name),
+            Self::InvalidHash(name) => write!(f, "{} must be a 64-char lowercase hex hash", name),
+        }
+    }
+}
+
+impl std::error::Error for ArtifactValidationError {}
+
+fn validate_hash(field: &'static str, value: &str) -> Result<(), ArtifactValidationError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(ArtifactValidationError::InvalidHash(field));
+    }
+    Ok(())
+}
 
 /// Canonical intent artifact emitted before execution.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,6 +89,23 @@ impl IntentEnvelope {
     /// Deterministic artifact hash based on canonical JSON serialization.
     pub fn hash(&self) -> Result<String, serde_json::Error> {
         deterministic_hash(self)
+    }
+
+    /// Validate required fields for runtime safety checks.
+    pub fn validate(&self) -> Result<(), ArtifactValidationError> {
+        if self.intent_id.is_nil() {
+            return Err(ArtifactValidationError::NilIdentifier("intent_id"));
+        }
+        if self.agent_id.trim().is_empty() {
+            return Err(ArtifactValidationError::EmptyField("agent_id"));
+        }
+        if self.user_id.trim().is_empty() {
+            return Err(ArtifactValidationError::EmptyField("user_id"));
+        }
+        if self.market_context_hash.trim().is_empty() {
+            return Err(ArtifactValidationError::EmptyField("market_context_hash"));
+        }
+        Ok(())
     }
 }
 
@@ -123,6 +179,27 @@ impl ExecutionReceipt {
     pub fn hash(&self) -> Result<String, serde_json::Error> {
         deterministic_hash(self)
     }
+
+    /// Validate required fields for runtime safety checks.
+    pub fn validate(&self) -> Result<(), ArtifactValidationError> {
+        if self.receipt_id.is_nil() {
+            return Err(ArtifactValidationError::NilIdentifier("receipt_id"));
+        }
+        if self.intent_id.is_nil() {
+            return Err(ArtifactValidationError::NilIdentifier("intent_id"));
+        }
+        if self.symbol.trim().is_empty() {
+            return Err(ArtifactValidationError::EmptyField("symbol"));
+        }
+        if self.notional <= Decimal::ZERO {
+            return Err(ArtifactValidationError::NonPositiveNumber("notional"));
+        }
+        if self.price_ref <= Decimal::ZERO {
+            return Err(ArtifactValidationError::NonPositiveNumber("price_ref"));
+        }
+        validate_hash("decision_hash", &self.decision_hash)?;
+        Ok(())
+    }
 }
 
 /// Verification backend that produced a record.
@@ -174,6 +251,20 @@ impl VerificationRecord {
     /// Deterministic artifact hash based on canonical JSON serialization.
     pub fn hash(&self) -> Result<String, serde_json::Error> {
         deterministic_hash(self)
+    }
+
+    /// Validate required fields for runtime safety checks.
+    pub fn validate(&self) -> Result<(), ArtifactValidationError> {
+        if self.verification_id.is_nil() {
+            return Err(ArtifactValidationError::NilIdentifier("verification_id"));
+        }
+        if self.receipt_id.is_nil() {
+            return Err(ArtifactValidationError::NilIdentifier("receipt_id"));
+        }
+        if self.proof_ref.trim().is_empty() {
+            return Err(ArtifactValidationError::EmptyField("proof_ref"));
+        }
+        Ok(())
     }
 }
 
@@ -234,5 +325,57 @@ mod tests {
         changed.decision_hash = "def".to_string();
 
         assert_ne!(base.hash().unwrap(), changed.hash().unwrap());
+    }
+
+    #[test]
+    fn intent_validation_rejects_empty_agent() {
+        let mut intent = IntentEnvelope::new(
+            "agent",
+            "user",
+            StrategyPayload::new(),
+            RiskLimitsPayload::new(),
+            "ctx",
+        );
+        intent.agent_id = "   ".to_string();
+        assert_eq!(
+            intent.validate().unwrap_err(),
+            ArtifactValidationError::EmptyField("agent_id")
+        );
+    }
+
+    #[test]
+    fn receipt_validation_rejects_invalid_hash() {
+        let receipt = ExecutionReceipt {
+            receipt_id: Uuid::new_v4(),
+            intent_id: Uuid::new_v4(),
+            mode: ExecutionMode::Paper,
+            symbol: "ETH-USD".to_string(),
+            side: ExecutionSide::Buy,
+            notional: dec!(10),
+            price_ref: dec!(1000),
+            simulated_fills: vec![],
+            decision_hash: "not-a-hash".to_string(),
+            created_at: Utc::now(),
+        };
+        assert_eq!(
+            receipt.validate().unwrap_err(),
+            ArtifactValidationError::InvalidHash("decision_hash")
+        );
+    }
+
+    #[test]
+    fn verification_validation_rejects_empty_proof() {
+        let verification = VerificationRecord {
+            verification_id: Uuid::new_v4(),
+            receipt_id: Uuid::new_v4(),
+            backend: VerificationBackend::SignedFallback,
+            proof_ref: String::new(),
+            status: VerificationStatus::Pending,
+            verified_at: Utc::now(),
+        };
+        assert_eq!(
+            verification.validate().unwrap_err(),
+            ArtifactValidationError::EmptyField("proof_ref")
+        );
     }
 }
