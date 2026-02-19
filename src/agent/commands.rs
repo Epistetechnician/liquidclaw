@@ -3,6 +3,7 @@
 //! Extracted from `agent_loop.rs` to isolate the /help, /model, /status,
 //! and other command processing from the core agent loop.
 
+use std::cmp::max;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -14,6 +15,137 @@ use crate::agent::{Agent, MessageIntent};
 use crate::channels::{IncomingMessage, StatusUpdate};
 use crate::error::Error;
 use crate::llm::ChatMessage;
+
+const COMMAND_SUGGESTIONS: &[&str] = &[
+    "help",
+    "model",
+    "version",
+    "tools",
+    "ping",
+    "debug",
+    "positions",
+    "exposure",
+    "funding",
+    "vault",
+    "risk",
+    "pause-agent",
+    "resume-agent",
+    "verify",
+    "receipts",
+    "heartbeat",
+    "summarize",
+    "suggest",
+    "quit",
+    "job",
+    "status",
+    "cancel",
+    "list",
+    "undo",
+    "redo",
+    "compact",
+    "clear",
+    "interrupt",
+    "new",
+    "thread",
+    "resume",
+];
+
+fn canonicalize_system_command_name(command: &str) -> String {
+    let lower = command.trim().trim_start_matches('/').to_ascii_lowercase();
+    match lower.as_str() {
+        "pos" | "position" => "positions".to_string(),
+        "expo" => "exposure".to_string(),
+        "fund" | "funds" => "funding".to_string(),
+        "riskbook" => "risk".to_string(),
+        "pause" | "pause_agent" | "pauseagent" | "agent-pause" => "pause-agent".to_string(),
+        "resume_agent" | "resumeagent" | "agent-resume" => "resume-agent".to_string(),
+        "verify-receipt" => "verify".to_string(),
+        "receipt" | "receipt-log" => "receipts".to_string(),
+        _ => lower,
+    }
+}
+
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+
+    if a_chars.is_empty() {
+        return b_chars.len();
+    }
+    if b_chars.is_empty() {
+        return a_chars.len();
+    }
+
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0; b_chars.len() + 1];
+
+    for (i, a_ch) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, b_ch) in b_chars.iter().enumerate() {
+            let cost = usize::from(a_ch != b_ch);
+            curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+
+    prev[b_chars.len()]
+}
+
+fn command_suggestions(command: &str) -> Vec<&'static str> {
+    let normalized = canonicalize_system_command_name(command);
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+
+    let mut ranked: Vec<(&'static str, usize)> = COMMAND_SUGGESTIONS
+        .iter()
+        .map(|candidate| (*candidate, levenshtein_distance(&normalized, candidate)))
+        .collect();
+    ranked.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+
+    let threshold = if normalized.len() <= 4 {
+        1
+    } else if normalized.len() <= 8 {
+        2
+    } else {
+        max(3, normalized.len() / 3)
+    };
+
+    ranked
+        .into_iter()
+        .filter(|(candidate, distance)| {
+            *distance <= threshold
+                || candidate.starts_with(&normalized)
+                || normalized.starts_with(*candidate)
+        })
+        .take(3)
+        .map(|(candidate, _)| candidate)
+        .collect()
+}
+
+fn unknown_command_message(command: &str) -> String {
+    let suggestions = command_suggestions(command);
+    if suggestions.is_empty() {
+        return format!("Unknown command: {}. Try /help", command);
+    }
+
+    if suggestions.len() == 1 {
+        return format!(
+            "Unknown command: {}. Did you mean /{}? Try /help",
+            command, suggestions[0]
+        );
+    }
+
+    let formatted = suggestions
+        .iter()
+        .map(|suggestion| format!("/{}", suggestion))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Unknown command: {}. Did you mean one of: {}? Try /help",
+        command, formatted
+    )
+}
 
 impl Agent {
     /// Handle job-related intents without turn tracking.
@@ -356,7 +488,9 @@ impl Agent {
         command: &str,
         args: &[String],
     ) -> Result<SubmissionResult, Error> {
-        match command {
+        let canonical_command = canonicalize_system_command_name(command);
+
+        match canonical_command.as_str() {
             "help" => Ok(SubmissionResult::response(concat!(
                 "System:\n",
                 "  /help             Show this help\n",
@@ -386,6 +520,17 @@ impl Agent {
                 "  /heartbeat        Run heartbeat check\n",
                 "  /summarize        Summarize current thread\n",
                 "  /suggest          Suggest next steps\n",
+                "\n",
+                "LiquidClaw:\n",
+                "  /positions        Show positions workflow\n",
+                "  /exposure         Show exposure workflow\n",
+                "  /funding          Show funding workflow\n",
+                "  /vault            Show vault workflow\n",
+                "  /risk             Show risk workflow\n",
+                "  /pause-agent      Pause trading workflow\n",
+                "  /resume-agent     Resume trading workflow\n",
+                "  /verify <id>      Verify a receipt\n",
+                "  /receipts <id>    List receipts for an agent\n",
                 "\n",
                 "  /quit             Exit",
             ))),
@@ -477,10 +622,55 @@ impl Agent {
                 }
             }
 
-            _ => Ok(SubmissionResult::error(format!(
-                "Unknown command: {}. Try /help",
-                command
-            ))),
+            "positions" => Ok(SubmissionResult::response(
+                "Positions workflow is available. Live position data integration is pending.",
+            )),
+
+            "exposure" => Ok(SubmissionResult::response(
+                "Exposure workflow is available. Live exposure aggregation is pending.",
+            )),
+
+            "funding" => Ok(SubmissionResult::response(
+                "Funding workflow is available. Live funding-rate integration is pending.",
+            )),
+
+            "vault" => Ok(SubmissionResult::response(
+                "Vault workflow is available. Vault telemetry integration is pending.",
+            )),
+
+            "risk" => Ok(SubmissionResult::response(
+                "Risk workflow is available. Risk policy telemetry integration is pending.",
+            )),
+
+            "pause-agent" => Ok(SubmissionResult::ok_with_message(
+                "Pause workflow accepted. Runtime pause controls are not wired yet.",
+            )),
+
+            "resume-agent" => Ok(SubmissionResult::ok_with_message(
+                "Resume workflow accepted. Runtime resume controls are not wired yet.",
+            )),
+
+            "verify" => {
+                let Some(receipt_id) = args.first() else {
+                    return Ok(SubmissionResult::error("Usage: /verify <receipt-id>"));
+                };
+                Ok(SubmissionResult::response(format!(
+                    "Verify workflow queued for receipt {}. Verification backend integration is pending.",
+                    receipt_id
+                )))
+            }
+
+            "receipts" => {
+                let Some(agent_id) = args.first() else {
+                    return Ok(SubmissionResult::error("Usage: /receipts <agent-id>"));
+                };
+                Ok(SubmissionResult::response(format!(
+                    "Receipts workflow queued for agent {}. Receipt index integration is pending.",
+                    agent_id
+                )))
+            }
+
+            _ => Ok(SubmissionResult::error(unknown_command_message(command))),
         }
     }
 
@@ -499,5 +689,50 @@ impl Agent {
             SubmissionResult::Error { message } => Ok(Some(format!("Error: {}", message))),
             _ => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        canonicalize_system_command_name, command_suggestions, levenshtein_distance,
+        unknown_command_message,
+    };
+
+    #[test]
+    fn test_command_alias_canonicalization() {
+        assert_eq!(canonicalize_system_command_name("/pos"), "positions");
+        assert_eq!(canonicalize_system_command_name("pause_agent"), "pause-agent");
+        assert_eq!(canonicalize_system_command_name("/verify-receipt"), "verify");
+        assert_eq!(canonicalize_system_command_name("receipt"), "receipts");
+    }
+
+    #[test]
+    fn test_levenshtein_distance_basic() {
+        assert_eq!(levenshtein_distance("positions", "positions"), 0);
+        assert_eq!(levenshtein_distance("positons", "positions"), 1);
+        assert_eq!(levenshtein_distance("risk", "vault"), 5);
+    }
+
+    #[test]
+    fn test_typo_suggestions_for_ws2_commands() {
+        let suggestions = command_suggestions("positons");
+        assert!(!suggestions.is_empty());
+        assert_eq!(suggestions[0], "positions");
+
+        let suggestions = command_suggestions("pauze-agent");
+        assert!(!suggestions.is_empty());
+        assert_eq!(suggestions[0], "pause-agent");
+    }
+
+    #[test]
+    fn test_unknown_command_message_includes_help_and_candidates() {
+        let message = unknown_command_message("receitps");
+        assert!(message.contains("Unknown command: receitps."));
+        assert!(message.contains("/receipts"));
+        assert!(message.contains("Try /help"));
+
+        let message = unknown_command_message("zzzzzzzzzz");
+        assert!(message.contains("Try /help"));
     }
 }

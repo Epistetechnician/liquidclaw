@@ -9,102 +9,103 @@ use uuid::Uuid;
 /// Parses user input into Submission types.
 pub struct SubmissionParser;
 
+fn canonical_system_command(token_lower: &str) -> Option<&'static str> {
+    match token_lower {
+        "/help" | "/?" => Some("help"),
+        "/version" => Some("version"),
+        "/tools" => Some("tools"),
+        "/ping" => Some("ping"),
+        "/debug" => Some("debug"),
+        "/model" => Some("model"),
+        "/positions" | "/position" | "/pos" => Some("positions"),
+        "/exposure" | "/expo" => Some("exposure"),
+        "/funding" | "/fund" | "/funds" => Some("funding"),
+        "/vault" | "/wallet-vault" => Some("vault"),
+        "/risk" | "/riskbook" => Some("risk"),
+        "/pause-agent" | "/pause_agent" | "/pauseagent" | "/agent-pause" => {
+            Some("pause-agent")
+        }
+        "/resume-agent" | "/resume_agent" | "/resumeagent" | "/agent-resume" => {
+            Some("resume-agent")
+        }
+        "/verify" | "/verify-receipt" => Some("verify"),
+        "/receipts" | "/receipt-log" => Some("receipts"),
+        _ => None,
+    }
+}
+
 impl SubmissionParser {
     /// Parse message content into a Submission.
     pub fn parse(content: &str) -> Submission {
         let trimmed = content.trim();
         let lower = trimmed.to_lowercase();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let first_lower = parts.first().map(|p| p.to_ascii_lowercase());
 
-        // Control commands (exact match or prefix)
-        if lower == "/undo" {
-            return Submission::Undo;
-        }
-        if lower == "/redo" {
-            return Submission::Redo;
-        }
-        if lower == "/interrupt" || lower == "/stop" {
-            return Submission::Interrupt;
-        }
-        if lower == "/compact" {
-            return Submission::Compact;
-        }
-        if lower == "/clear" {
-            return Submission::Clear;
-        }
-        if lower == "/heartbeat" {
-            return Submission::Heartbeat;
-        }
-        if lower == "/summarize" || lower == "/summary" {
-            return Submission::Summarize;
-        }
-        if lower == "/suggest" {
-            return Submission::Suggest;
-        }
-        if lower == "/thread new" || lower == "/new" {
-            return Submission::NewThread;
-        }
-        // System commands (bypass thread-state checks)
-        if lower == "/help" || lower == "/?" {
-            return Submission::SystemCommand {
-                command: "help".to_string(),
-                args: vec![],
-            };
-        }
-        if lower == "/version" {
-            return Submission::SystemCommand {
-                command: "version".to_string(),
-                args: vec![],
-            };
-        }
-        if lower == "/tools" {
-            return Submission::SystemCommand {
-                command: "tools".to_string(),
-                args: vec![],
-            };
-        }
-        if lower == "/ping" {
-            return Submission::SystemCommand {
-                command: "ping".to_string(),
-                args: vec![],
-            };
-        }
-        if lower == "/debug" {
-            return Submission::SystemCommand {
-                command: "debug".to_string(),
-                args: vec![],
-            };
-        }
-        if lower.starts_with("/model") {
-            let args: Vec<String> = trimmed
-                .split_whitespace()
-                .skip(1)
-                .map(|s| s.to_string())
-                .collect();
-            return Submission::SystemCommand {
-                command: "model".to_string(),
-                args,
-            };
-        }
+        if let Some(first) = first_lower.as_deref() {
+            // Control commands
+            if first == "/undo" {
+                return Submission::Undo;
+            }
+            if first == "/redo" {
+                return Submission::Redo;
+            }
+            if first == "/interrupt" || first == "/stop" {
+                return Submission::Interrupt;
+            }
+            if first == "/compact" {
+                return Submission::Compact;
+            }
+            if first == "/clear" {
+                return Submission::Clear;
+            }
+            if first == "/heartbeat" {
+                return Submission::Heartbeat;
+            }
+            if first == "/summarize" || first == "/summary" {
+                return Submission::Summarize;
+            }
+            if first == "/suggest" {
+                return Submission::Suggest;
+            }
+            if first == "/new"
+                || (first == "/thread"
+                    && parts
+                        .get(1)
+                        .is_some_and(|arg| arg.eq_ignore_ascii_case("new")))
+            {
+                return Submission::NewThread;
+            }
 
-        if lower == "/quit" || lower == "/exit" || lower == "/shutdown" {
-            return Submission::Quit;
-        }
+            // System commands (bypass thread-state checks)
+            if let Some(command) = canonical_system_command(first) {
+                let args: Vec<String> = parts.iter().skip(1).map(|s| s.to_string()).collect();
+                return Submission::SystemCommand {
+                    command: command.to_string(),
+                    args,
+                };
+            }
 
-        // /thread <uuid> - switch thread
-        if let Some(rest) = lower.strip_prefix("/thread ") {
-            let rest = rest.trim();
-            if rest != "new"
-                && let Ok(id) = Uuid::parse_str(rest)
+            if first == "/quit" || first == "/exit" || first == "/shutdown" {
+                return Submission::Quit;
+            }
+
+            // /thread <uuid> - switch thread
+            if first == "/thread"
+                && let Some(thread_id) = parts.get(1)
+                && !thread_id.eq_ignore_ascii_case("new")
+                && let Ok(id) = Uuid::parse_str(thread_id)
             {
                 return Submission::SwitchThread { thread_id: id };
             }
-        }
 
-        // /resume <uuid> - resume from checkpoint
-        if let Some(rest) = lower.strip_prefix("/resume ")
-            && let Ok(id) = Uuid::parse_str(rest.trim())
-        {
-            return Submission::Resume { checkpoint_id: id };
+            // /resume <uuid> - resume from checkpoint
+            if first == "/resume"
+                && let Some(checkpoint_id) = parts.get(1)
+                && let Ok(id) = Uuid::parse_str(checkpoint_id)
+            {
+                return Submission::Resume { checkpoint_id: id };
+            }
         }
 
         // Try structured JSON approval (from web gateway's /api/chat/approval endpoint)
@@ -624,6 +625,82 @@ mod tests {
         let submission = SubmissionParser::parse("/debug");
         assert!(
             matches!(submission, Submission::SystemCommand { command, args } if command == "debug" && args.is_empty())
+        );
+    }
+
+    #[test]
+    fn test_parser_ws2_commands() {
+        for (raw, expected) in [
+            ("/positions", "positions"),
+            ("/exposure", "exposure"),
+            ("/funding", "funding"),
+            ("/vault", "vault"),
+            ("/risk", "risk"),
+            ("/pause-agent", "pause-agent"),
+            ("/resume-agent", "resume-agent"),
+        ] {
+            let submission = SubmissionParser::parse(raw);
+            assert!(
+                matches!(&submission, Submission::SystemCommand { command, args } if command == expected && args.is_empty()),
+                "expected {:?} for {} but got {:?}",
+                expected,
+                raw,
+                submission
+            );
+        }
+    }
+
+    #[test]
+    fn test_parser_ws2_command_aliases() {
+        for (raw, expected) in [
+            ("/pos", "positions"),
+            ("/position", "positions"),
+            ("/expo", "exposure"),
+            ("/fund", "funding"),
+            ("/funds", "funding"),
+            ("/riskbook", "risk"),
+            ("/pause_agent", "pause-agent"),
+            ("/agent-pause", "pause-agent"),
+            ("/resume_agent", "resume-agent"),
+            ("/agent-resume", "resume-agent"),
+            ("/verify-receipt", "verify"),
+            ("/receipt-log", "receipts"),
+        ] {
+            let submission = SubmissionParser::parse(raw);
+            assert!(
+                matches!(&submission, Submission::SystemCommand { command, .. } if command == expected),
+                "expected {:?} for {} but got {:?}",
+                expected,
+                raw,
+                submission
+            );
+        }
+    }
+
+    #[test]
+    fn test_parser_ws2_commands_with_args() {
+        let verify = SubmissionParser::parse("   /VERIFY   receipt-123   ");
+        assert!(
+            matches!(verify, Submission::SystemCommand { command, args } if command == "verify" && args == vec!["receipt-123"])
+        );
+
+        let receipts = SubmissionParser::parse("/receipts Agent-XYZ");
+        assert!(
+            matches!(receipts, Submission::SystemCommand { command, args } if command == "receipts" && args == vec!["Agent-XYZ"])
+        );
+    }
+
+    #[test]
+    fn test_parser_resume_checkpoint_does_not_conflict_with_resume_agent() {
+        let checkpoint = Uuid::new_v4();
+        let submission = SubmissionParser::parse(&format!("/resume {}", checkpoint));
+        assert!(
+            matches!(submission, Submission::Resume { checkpoint_id } if checkpoint_id == checkpoint)
+        );
+
+        let resume_agent = SubmissionParser::parse("/resume-agent");
+        assert!(
+            matches!(resume_agent, Submission::SystemCommand { command, args } if command == "resume-agent" && args.is_empty())
         );
     }
 
