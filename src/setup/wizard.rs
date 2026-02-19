@@ -1534,8 +1534,8 @@ impl SetupWizard {
         println!();
 
         let current = &self.settings.hyperliquid_runtime;
-        let current_network =
-            normalize_hyperliquid_network(&current.network).unwrap_or_else(|| "testnet".to_string());
+        let current_network = normalize_hyperliquid_network(&current.network)
+            .unwrap_or_else(|| "testnet".to_string());
         let current_policy = normalize_paper_live_policy(&current.paper_live_policy)
             .unwrap_or_else(|| "paper_first".to_string());
 
@@ -1621,7 +1621,9 @@ impl SetupWizard {
                 .map_err(SetupError::Io)?;
                 let candidate = raw.unwrap_or_else(|| ws_default.clone());
                 if !looks_like_ws_url(&candidate) {
-                    print_error("Invalid WebSocket URL. Expected URL starting with ws:// or wss://.");
+                    print_error(
+                        "Invalid WebSocket URL. Expected URL starting with ws:// or wss://.",
+                    );
                     continue;
                 }
                 ws_url = if candidate == default_ws_url {
@@ -1655,11 +1657,8 @@ impl SetupWizard {
 
         let mut max_retries = current.max_retries;
         loop {
-            let raw = optional_input(
-                "Max retries",
-                Some(&format!("default: {}", max_retries)),
-            )
-            .map_err(SetupError::Io)?;
+            let raw = optional_input("Max retries", Some(&format!("default: {}", max_retries)))
+                .map_err(SetupError::Io)?;
             let Some(raw) = raw else {
                 break;
             };
@@ -1757,7 +1756,10 @@ impl SetupWizard {
 
         print_info(&format!(
             "Current policy: custody={}, max_position={} USD, leverage={}x, kill_switch={}",
-            current_custody, current.max_position_size_usd, current.leverage_cap, current.kill_switch_enabled
+            current_custody,
+            current.max_position_size_usd,
+            current.leverage_cap,
+            current.kill_switch_enabled
         ));
         println!();
 
@@ -1831,11 +1833,8 @@ impl SetupWizard {
 
         let mut leverage_cap = current.leverage_cap;
         loop {
-            let raw = optional_input(
-                "Leverage cap",
-                Some(&format!("default: {}", leverage_cap)),
-            )
-            .map_err(SetupError::Io)?;
+            let raw = optional_input("Leverage cap", Some(&format!("default: {}", leverage_cap)))
+                .map_err(SetupError::Io)?;
             let Some(raw) = raw else {
                 break;
             };
@@ -1873,7 +1872,9 @@ impl SetupWizard {
                         break;
                     }
                     None => {
-                        print_error("Invalid kill switch behavior. Expected: pause_agent, cancel_open_orders, or cancel_and_flatten.");
+                        print_error(
+                            "Invalid kill switch behavior. Expected: pause_agent, cancel_open_orders, or cancel_and_flatten.",
+                        );
                     }
                 }
             }
@@ -1944,9 +1945,7 @@ impl SetupWizard {
                     break;
                 }
                 None => {
-                    print_error(
-                        "Invalid backend. Expected: eigencloud_primary or fallback_only.",
-                    );
+                    print_error("Invalid backend. Expected: eigencloud_primary or fallback_only.");
                 }
             }
         }
@@ -2047,7 +2046,8 @@ impl SetupWizard {
                 .as_deref()
                 .map(|value| format!("current: {}", value))
                 .unwrap_or_else(|| "optional".to_string());
-            let raw = optional_input("Fallback signing key id", Some(&hint)).map_err(SetupError::Io)?;
+            let raw =
+                optional_input("Fallback signing key id", Some(&hint)).map_err(SetupError::Io)?;
             if let Some(raw) = raw {
                 let trimmed = raw.trim();
                 fallback_signing_key_id = if trimmed.is_empty() {
@@ -2317,8 +2317,8 @@ impl SetupWizard {
         }
 
         let runtime = &self.settings.hyperliquid_runtime;
-        let runtime_network =
-            normalize_hyperliquid_network(&runtime.network).unwrap_or_else(|| "testnet".to_string());
+        let runtime_network = normalize_hyperliquid_network(&runtime.network)
+            .unwrap_or_else(|| "testnet".to_string());
         let runtime_policy = normalize_paper_live_policy(&runtime.paper_live_policy)
             .unwrap_or_else(|| "paper_first".to_string());
         let runtime_api = runtime
@@ -2342,8 +2342,8 @@ impl SetupWizard {
         println!("    - WS: {}", runtime_ws);
 
         let wallet = &self.settings.wallet_vault_policy;
-        let custody_mode =
-            normalize_custody_mode(&wallet.custody_mode).unwrap_or_else(|| "operator_wallet".to_string());
+        let custody_mode = normalize_custody_mode(&wallet.custody_mode)
+            .unwrap_or_else(|| "operator_wallet".to_string());
         let kill_switch_behavior = normalize_kill_switch_behavior(&wallet.kill_switch_behavior)
             .unwrap_or_else(|| "pause_agent".to_string());
         println!(
@@ -2384,7 +2384,10 @@ impl SetupWizard {
                 "no token configured"
             }
         );
-        println!("    - EigenCloud timeout: {}ms", verification.eigencloud_timeout_ms);
+        println!(
+            "    - EigenCloud timeout: {}ms",
+            verification.eigencloud_timeout_ms
+        );
         println!(
             "    - Fallback: enabled={}, require_signed_receipts={}",
             verification.fallback_enabled, verification.fallback_require_signed_receipts
@@ -2503,10 +2506,7 @@ fn looks_like_ws_url(value: &str) -> bool {
 fn is_hex_wallet_address(value: &str) -> bool {
     value.len() == 42
         && value.starts_with("0x")
-        && value
-            .chars()
-            .skip(2)
-            .all(|ch| ch.is_ascii_hexdigit())
+        && value.chars().skip(2).all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn mask_wallet_address(value: &str) -> String {
@@ -3190,9 +3190,7 @@ mod tests {
             validate_wallet_policy_requirements("operator_wallet", Some(valid_operator), None)
                 .is_ok()
         );
-        assert!(
-            validate_wallet_policy_requirements("user_wallet", None, Some(valid_user)).is_ok()
-        );
+        assert!(validate_wallet_policy_requirements("user_wallet", None, Some(valid_user)).is_ok());
         assert!(
             validate_wallet_policy_requirements(
                 "dual_mode",
@@ -3226,12 +3224,8 @@ mod tests {
 
     #[test]
     fn test_validate_verification_backend_requirements() {
-        assert!(
-            validate_verification_backend_requirements("eigencloud_primary", false).is_ok()
-        );
-        assert!(
-            validate_verification_backend_requirements("fallback_only", true).is_ok()
-        );
+        assert!(validate_verification_backend_requirements("eigencloud_primary", false).is_ok());
+        assert!(validate_verification_backend_requirements("fallback_only", true).is_ok());
         assert!(
             validate_verification_backend_requirements("fallback_only", false)
                 .unwrap_err()
