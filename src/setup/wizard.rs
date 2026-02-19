@@ -8,6 +8,9 @@
 //! 5. Embeddings
 //! 6. Channel configuration
 //! 7. Heartbeat (background tasks)
+//! 8. Hyperliquid runtime profile
+//! 9. Wallet and vault policy
+//! 10. Verification backend
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -160,7 +163,7 @@ impl SetupWizard {
             print_step(1, 1, "Channel Configuration");
             self.step_channels().await?;
         } else {
-            let total_steps = 7;
+            let total_steps = 10;
 
             // Step 1: Database
             print_step(1, total_steps, "Database Connection");
@@ -197,6 +200,18 @@ impl SetupWizard {
             // Step 7: Heartbeat
             print_step(7, total_steps, "Background Tasks");
             self.step_heartbeat()?;
+
+            // Step 8: Hyperliquid runtime profile
+            print_step(8, total_steps, "Hyperliquid Runtime Profile");
+            self.step_hyperliquid_runtime_profile()?;
+
+            // Step 9: Wallet and vault policy
+            print_step(9, total_steps, "Wallet and Vault Policy");
+            self.step_wallet_vault_policy()?;
+
+            // Step 10: Verification backend
+            print_step(10, total_steps, "Verification Backend");
+            self.step_verification_backend()?;
         }
 
         // Save settings and print summary
@@ -1512,6 +1527,592 @@ impl SetupWizard {
         Ok(())
     }
 
+    /// Step 8: Hyperliquid runtime profile configuration.
+    fn step_hyperliquid_runtime_profile(&mut self) -> Result<(), SetupError> {
+        print_info("Configure Hyperliquid network/runtime behavior.");
+        print_info("Defaults are conservative: testnet + paper-first policy.");
+        println!();
+
+        let current = &self.settings.hyperliquid_runtime;
+        let current_network =
+            normalize_hyperliquid_network(&current.network).unwrap_or_else(|| "testnet".to_string());
+        let current_policy = normalize_paper_live_policy(&current.paper_live_policy)
+            .unwrap_or_else(|| "paper_first".to_string());
+
+        print_info(&format!(
+            "Current profile: network={}, policy={}, timeout={}ms",
+            current_network, current_policy, current.timeout_ms
+        ));
+        println!();
+
+        if confirm("Keep current Hyperliquid runtime profile?", true).map_err(SetupError::Io)? {
+            print_success("Keeping existing Hyperliquid runtime profile");
+            return Ok(());
+        }
+
+        let mut network = current_network;
+        loop {
+            let raw = optional_input(
+                "Network (testnet/mainnet)",
+                Some(&format!("default: {}", network)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match normalize_hyperliquid_network(&raw) {
+                Some(normalized) => {
+                    network = normalized;
+                    break;
+                }
+                None => print_error("Invalid network. Expected: testnet or mainnet."),
+            }
+        }
+
+        let default_api_url = default_hyperliquid_api_base_url(&network).to_string();
+        let default_ws_url = default_hyperliquid_ws_url(&network).to_string();
+
+        let mut api_base_url = current.api_base_url.clone();
+        let mut ws_url = current.ws_url.clone();
+
+        let use_network_defaults = confirm(
+            "Use network default API and WebSocket endpoints?",
+            api_base_url.is_none() && ws_url.is_none(),
+        )
+        .map_err(SetupError::Io)?;
+
+        if use_network_defaults {
+            api_base_url = None;
+            ws_url = None;
+        } else {
+            let api_default = api_base_url
+                .as_deref()
+                .unwrap_or(default_api_url.as_str())
+                .to_string();
+            loop {
+                let raw = optional_input(
+                    "API base URL override (http/https)",
+                    Some(&format!("default: {}", api_default)),
+                )
+                .map_err(SetupError::Io)?;
+                let candidate = raw.unwrap_or_else(|| api_default.clone());
+                if !looks_like_http_url(&candidate) {
+                    print_error("Invalid API URL. Expected URL starting with http:// or https://.");
+                    continue;
+                }
+                api_base_url = if candidate == default_api_url {
+                    None
+                } else {
+                    Some(candidate)
+                };
+                break;
+            }
+
+            let ws_default = ws_url
+                .as_deref()
+                .unwrap_or(default_ws_url.as_str())
+                .to_string();
+            loop {
+                let raw = optional_input(
+                    "WebSocket URL override (ws/wss)",
+                    Some(&format!("default: {}", ws_default)),
+                )
+                .map_err(SetupError::Io)?;
+                let candidate = raw.unwrap_or_else(|| ws_default.clone());
+                if !looks_like_ws_url(&candidate) {
+                    print_error("Invalid WebSocket URL. Expected URL starting with ws:// or wss://.");
+                    continue;
+                }
+                ws_url = if candidate == default_ws_url {
+                    None
+                } else {
+                    Some(candidate)
+                };
+                break;
+            }
+        }
+
+        let mut timeout_ms = current.timeout_ms;
+        loop {
+            let raw = optional_input(
+                "Request timeout (ms)",
+                Some(&format!("default: {}", timeout_ms)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match parse_positive_u64(&raw, "Request timeout (ms)") {
+                Ok(value) => {
+                    timeout_ms = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut max_retries = current.max_retries;
+        loop {
+            let raw = optional_input(
+                "Max retries",
+                Some(&format!("default: {}", max_retries)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match parse_non_negative_u32(&raw, "Max retries") {
+                Ok(value) => {
+                    max_retries = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut retry_backoff_ms = current.retry_backoff_ms;
+        loop {
+            let raw = optional_input(
+                "Retry backoff (ms)",
+                Some(&format!("default: {}", retry_backoff_ms)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match parse_non_negative_u64(&raw, "Retry backoff (ms)") {
+                Ok(value) => {
+                    retry_backoff_ms = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut paper_live_policy = current_policy;
+        loop {
+            let raw = optional_input(
+                "Paper/live policy (paper_only/paper_first/live_allowed)",
+                Some(&format!("default: {}", paper_live_policy)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match normalize_paper_live_policy(&raw) {
+                Some(normalized) => {
+                    paper_live_policy = normalized;
+                    break;
+                }
+                None => {
+                    print_error(
+                        "Invalid policy. Expected: paper_only, paper_first, or live_allowed.",
+                    );
+                }
+            }
+        }
+
+        if network == "mainnet" && paper_live_policy == "live_allowed" {
+            let confirmed = confirm(
+                "Mainnet + live_allowed enables real trading. Keep this setting?",
+                false,
+            )
+            .map_err(SetupError::Io)?;
+            if !confirmed {
+                paper_live_policy = "paper_first".to_string();
+            }
+        }
+
+        self.settings.hyperliquid_runtime.network = network.clone();
+        self.settings.hyperliquid_runtime.api_base_url = api_base_url;
+        self.settings.hyperliquid_runtime.ws_url = ws_url;
+        self.settings.hyperliquid_runtime.timeout_ms = timeout_ms;
+        self.settings.hyperliquid_runtime.max_retries = max_retries;
+        self.settings.hyperliquid_runtime.retry_backoff_ms = retry_backoff_ms;
+        self.settings.hyperliquid_runtime.paper_live_policy = paper_live_policy.clone();
+
+        print_success(&format!(
+            "Hyperliquid runtime set to {} / {}",
+            network, paper_live_policy
+        ));
+        Ok(())
+    }
+
+    /// Step 9: Wallet and vault policy configuration.
+    fn step_wallet_vault_policy(&mut self) -> Result<(), SetupError> {
+        print_info("Configure wallet custody mode and risk guardrails.");
+        print_info("Conservative defaults: operator wallet, 1000 USD max position, 2x leverage.");
+        println!();
+
+        let current = &self.settings.wallet_vault_policy;
+        let current_custody = normalize_custody_mode(&current.custody_mode)
+            .unwrap_or_else(|| "operator_wallet".to_string());
+        let current_kill_behavior = normalize_kill_switch_behavior(&current.kill_switch_behavior)
+            .unwrap_or_else(|| "pause_agent".to_string());
+
+        print_info(&format!(
+            "Current policy: custody={}, max_position={} USD, leverage={}x, kill_switch={}",
+            current_custody, current.max_position_size_usd, current.leverage_cap, current.kill_switch_enabled
+        ));
+        println!();
+
+        if confirm("Keep current wallet and vault policy?", true).map_err(SetupError::Io)? {
+            print_success("Keeping existing wallet and vault policy");
+            return Ok(());
+        }
+
+        let mut custody_mode = current_custody;
+        loop {
+            let raw = optional_input(
+                "Custody mode (operator_wallet/user_wallet/dual_mode)",
+                Some(&format!("default: {}", custody_mode)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match normalize_custody_mode(&raw) {
+                Some(normalized) => {
+                    custody_mode = normalized;
+                    break;
+                }
+                None => {
+                    print_error(
+                        "Invalid custody mode. Expected: operator_wallet, user_wallet, or dual_mode.",
+                    );
+                }
+            }
+        }
+
+        let operator_required = custody_mode == "operator_wallet" || custody_mode == "dual_mode";
+        let user_required = custody_mode == "user_wallet" || custody_mode == "dual_mode";
+
+        let operator_wallet_address = prompt_wallet_address(
+            "Operator wallet address (0x...)",
+            current.operator_wallet_address.as_deref(),
+            operator_required,
+        )?;
+        let user_wallet_address = prompt_wallet_address(
+            "User wallet address (0x...)",
+            current.user_wallet_address.as_deref(),
+            user_required,
+        )?;
+        let vault_address = prompt_wallet_address(
+            "Vault address (0x..., optional)",
+            current.vault_address.as_deref(),
+            false,
+        )?;
+
+        let mut max_position_size_usd = current.max_position_size_usd;
+        loop {
+            let raw = optional_input(
+                "Max position size (USD)",
+                Some(&format!("default: {}", max_position_size_usd)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match parse_positive_u64(&raw, "Max position size (USD)") {
+                Ok(value) => {
+                    max_position_size_usd = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut leverage_cap = current.leverage_cap;
+        loop {
+            let raw = optional_input(
+                "Leverage cap",
+                Some(&format!("default: {}", leverage_cap)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match parse_positive_u32(&raw, "Leverage cap") {
+                Ok(value) => {
+                    leverage_cap = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let kill_switch_enabled = confirm(
+            "Enable kill switch protections?",
+            current.kill_switch_enabled,
+        )
+        .map_err(SetupError::Io)?;
+
+        let mut kill_switch_behavior = current_kill_behavior;
+        if kill_switch_enabled {
+            loop {
+                let raw = optional_input(
+                    "Kill switch behavior (pause_agent/cancel_open_orders/cancel_and_flatten)",
+                    Some(&format!("default: {}", kill_switch_behavior)),
+                )
+                .map_err(SetupError::Io)?;
+                let Some(raw) = raw else {
+                    break;
+                };
+
+                match normalize_kill_switch_behavior(&raw) {
+                    Some(normalized) => {
+                        kill_switch_behavior = normalized;
+                        break;
+                    }
+                    None => {
+                        print_error("Invalid kill switch behavior. Expected: pause_agent, cancel_open_orders, or cancel_and_flatten.");
+                    }
+                }
+            }
+        } else {
+            kill_switch_behavior = "pause_agent".to_string();
+        }
+
+        validate_wallet_policy_requirements(
+            &custody_mode,
+            operator_wallet_address.as_deref(),
+            user_wallet_address.as_deref(),
+        )
+        .map_err(SetupError::Config)?;
+
+        self.settings.wallet_vault_policy.custody_mode = custody_mode.clone();
+        self.settings.wallet_vault_policy.operator_wallet_address = operator_wallet_address;
+        self.settings.wallet_vault_policy.user_wallet_address = user_wallet_address;
+        self.settings.wallet_vault_policy.vault_address = vault_address;
+        self.settings.wallet_vault_policy.max_position_size_usd = max_position_size_usd;
+        self.settings.wallet_vault_policy.leverage_cap = leverage_cap;
+        self.settings.wallet_vault_policy.kill_switch_enabled = kill_switch_enabled;
+        self.settings.wallet_vault_policy.kill_switch_behavior = kill_switch_behavior.clone();
+
+        print_success(&format!(
+            "Wallet policy set: custody={}, max_position={} USD, leverage={}x",
+            custody_mode, max_position_size_usd, leverage_cap
+        ));
+        Ok(())
+    }
+
+    /// Step 10: Verification backend configuration.
+    fn step_verification_backend(&mut self) -> Result<(), SetupError> {
+        print_info("Configure verification backend and signed fallback receipts.");
+        print_info("Conservative defaults keep fallback enabled and signed receipts required.");
+        println!();
+
+        let current = &self.settings.verification_backend;
+        let current_backend = normalize_verification_backend(&current.backend)
+            .unwrap_or_else(|| "eigencloud_primary".to_string());
+        let current_auth_scheme = normalize_eigencloud_auth_scheme(&current.eigencloud_auth_scheme)
+            .unwrap_or_else(|| "bearer".to_string());
+
+        print_info(&format!(
+            "Current verification: backend={}, fallback_enabled={}, require_signed_receipts={}",
+            current_backend, current.fallback_enabled, current.fallback_require_signed_receipts
+        ));
+        println!();
+
+        if confirm("Keep current verification backend policy?", true).map_err(SetupError::Io)? {
+            print_success("Keeping existing verification backend policy");
+            return Ok(());
+        }
+
+        let mut backend = current_backend;
+        loop {
+            let raw = optional_input(
+                "Verification backend (eigencloud_primary/fallback_only)",
+                Some(&format!("default: {}", backend)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match normalize_verification_backend(&raw) {
+                Some(normalized) => {
+                    backend = normalized;
+                    break;
+                }
+                None => {
+                    print_error(
+                        "Invalid backend. Expected: eigencloud_primary or fallback_only.",
+                    );
+                }
+            }
+        }
+
+        let mut eigencloud_endpoint = current.eigencloud_endpoint.clone();
+        loop {
+            let hint = eigencloud_endpoint
+                .as_deref()
+                .map(|value| format!("current: {}", value))
+                .unwrap_or_else(|| "optional".to_string());
+
+            let raw = optional_input("EigenCloud endpoint URL (http/https)", Some(&hint))
+                .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            if !looks_like_http_url(&raw) {
+                print_error("Invalid endpoint URL. Expected http:// or https://.");
+                continue;
+            }
+            eigencloud_endpoint = Some(raw);
+            break;
+        }
+
+        let mut eigencloud_auth_scheme = current_auth_scheme;
+        loop {
+            let raw = optional_input(
+                "EigenCloud auth scheme (bearer/api_key)",
+                Some(&format!("default: {}", eigencloud_auth_scheme)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match normalize_eigencloud_auth_scheme(&raw) {
+                Some(normalized) => {
+                    eigencloud_auth_scheme = normalized;
+                    break;
+                }
+                None => {
+                    print_error("Invalid auth scheme. Expected: bearer or api_key.");
+                }
+            }
+        }
+
+        let mut eigencloud_auth_token = current.eigencloud_auth_token.clone();
+        let keep_existing_token_default = eigencloud_auth_token.is_some();
+        if confirm(
+            "Keep existing EigenCloud auth token?",
+            keep_existing_token_default,
+        )
+        .map_err(SetupError::Io)?
+        {
+            // keep current token as-is
+        } else {
+            let token = secret_input("EigenCloud auth token (leave empty to unset)")
+                .map_err(SetupError::Io)?;
+            let token = token.expose_secret().trim().to_string();
+            eigencloud_auth_token = if token.is_empty() { None } else { Some(token) };
+        }
+
+        let mut eigencloud_timeout_ms = current.eigencloud_timeout_ms;
+        loop {
+            let raw = optional_input(
+                "EigenCloud timeout (ms)",
+                Some(&format!("default: {}", eigencloud_timeout_ms)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+
+            match parse_positive_u64(&raw, "EigenCloud timeout (ms)") {
+                Ok(value) => {
+                    eigencloud_timeout_ms = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut fallback_enabled = confirm(
+            "Enable signed local fallback receipt chain?",
+            current.fallback_enabled,
+        )
+        .map_err(SetupError::Io)?;
+
+        if backend == "fallback_only" && !fallback_enabled {
+            print_info("fallback_only backend requires fallback receipts. Enabling fallback.");
+            fallback_enabled = true;
+        }
+
+        let mut fallback_signing_key_id = current.fallback_signing_key_id.clone();
+        if fallback_enabled {
+            let hint = fallback_signing_key_id
+                .as_deref()
+                .map(|value| format!("current: {}", value))
+                .unwrap_or_else(|| "optional".to_string());
+            let raw = optional_input("Fallback signing key id", Some(&hint)).map_err(SetupError::Io)?;
+            if let Some(raw) = raw {
+                let trimmed = raw.trim();
+                fallback_signing_key_id = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+            }
+        }
+
+        let mut fallback_chain_path = current.fallback_chain_path.clone();
+        if fallback_enabled {
+            let default_chain_path = fallback_chain_path
+                .clone()
+                .unwrap_or_else(default_fallback_chain_path);
+            let raw = optional_input(
+                "Fallback receipt chain path",
+                Some(&format!("default: {}", default_chain_path.display())),
+            )
+            .map_err(SetupError::Io)?;
+
+            fallback_chain_path = match raw {
+                Some(path) => {
+                    let trimmed = path.trim();
+                    if trimmed.is_empty() {
+                        Some(default_chain_path)
+                    } else {
+                        Some(std::path::PathBuf::from(trimmed))
+                    }
+                }
+                None => Some(default_chain_path),
+            };
+        }
+
+        let mut fallback_require_signed_receipts = current.fallback_require_signed_receipts;
+        if fallback_enabled {
+            fallback_require_signed_receipts = confirm(
+                "Require signed fallback receipts?",
+                current.fallback_require_signed_receipts,
+            )
+            .map_err(SetupError::Io)?;
+        }
+
+        validate_verification_backend_requirements(&backend, fallback_enabled)
+            .map_err(SetupError::Config)?;
+
+        self.settings.verification_backend.backend = backend.clone();
+        self.settings.verification_backend.eigencloud_endpoint = eigencloud_endpoint;
+        self.settings.verification_backend.eigencloud_auth_scheme = eigencloud_auth_scheme;
+        self.settings.verification_backend.eigencloud_auth_token = eigencloud_auth_token;
+        self.settings.verification_backend.eigencloud_timeout_ms = eigencloud_timeout_ms;
+        self.settings.verification_backend.fallback_enabled = fallback_enabled;
+        self.settings.verification_backend.fallback_signing_key_id = fallback_signing_key_id;
+        self.settings.verification_backend.fallback_chain_path = fallback_chain_path;
+        self.settings
+            .verification_backend
+            .fallback_require_signed_receipts = fallback_require_signed_receipts;
+
+        print_success(&format!(
+            "Verification backend set to {} (fallback enabled: {})",
+            backend, fallback_enabled
+        ));
+        Ok(())
+    }
+
     /// Save settings to the database and `~/.liquidclaw/.env`, then print summary.
     async fn save_and_summarize(&mut self) -> Result<(), SetupError> {
         self.settings.onboard_completed = true;
@@ -1715,6 +2316,86 @@ impl SetupWizard {
             );
         }
 
+        let runtime = &self.settings.hyperliquid_runtime;
+        let runtime_network =
+            normalize_hyperliquid_network(&runtime.network).unwrap_or_else(|| "testnet".to_string());
+        let runtime_policy = normalize_paper_live_policy(&runtime.paper_live_policy)
+            .unwrap_or_else(|| "paper_first".to_string());
+        let runtime_api = runtime
+            .api_base_url
+            .clone()
+            .unwrap_or_else(|| default_hyperliquid_api_base_url(&runtime_network).to_string());
+        let runtime_ws = runtime
+            .ws_url
+            .clone()
+            .unwrap_or_else(|| default_hyperliquid_ws_url(&runtime_network).to_string());
+
+        println!(
+            "  Hyperliquid Runtime: {} / {}",
+            runtime_network, runtime_policy
+        );
+        println!(
+            "    - Timeout: {}ms, retries: {}, backoff: {}ms",
+            runtime.timeout_ms, runtime.max_retries, runtime.retry_backoff_ms
+        );
+        println!("    - API: {}", runtime_api);
+        println!("    - WS: {}", runtime_ws);
+
+        let wallet = &self.settings.wallet_vault_policy;
+        let custody_mode =
+            normalize_custody_mode(&wallet.custody_mode).unwrap_or_else(|| "operator_wallet".to_string());
+        let kill_switch_behavior = normalize_kill_switch_behavior(&wallet.kill_switch_behavior)
+            .unwrap_or_else(|| "pause_agent".to_string());
+        println!(
+            "  Wallet/Vault Policy: custody={}, max_position={} USD, leverage={}x",
+            custody_mode, wallet.max_position_size_usd, wallet.leverage_cap
+        );
+        if let Some(ref operator) = wallet.operator_wallet_address {
+            println!("    - Operator wallet: {}", mask_wallet_address(operator));
+        }
+        if let Some(ref user) = wallet.user_wallet_address {
+            println!("    - User wallet: {}", mask_wallet_address(user));
+        }
+        if let Some(ref vault) = wallet.vault_address {
+            println!("    - Vault: {}", mask_wallet_address(vault));
+        }
+        if wallet.kill_switch_enabled {
+            println!("    - Kill switch: enabled ({})", kill_switch_behavior);
+        } else {
+            println!("    - Kill switch: disabled");
+        }
+
+        let verification = &self.settings.verification_backend;
+        let verification_backend = normalize_verification_backend(&verification.backend)
+            .unwrap_or_else(|| "eigencloud_primary".to_string());
+        let eigencloud_auth_scheme =
+            normalize_eigencloud_auth_scheme(&verification.eigencloud_auth_scheme)
+                .unwrap_or_else(|| "bearer".to_string());
+        println!("  Verification: {}", verification_backend);
+        if let Some(ref endpoint) = verification.eigencloud_endpoint {
+            println!("    - EigenCloud endpoint: {}", endpoint);
+        }
+        println!(
+            "    - EigenCloud auth: {} ({})",
+            eigencloud_auth_scheme,
+            if verification.eigencloud_auth_token.is_some() {
+                "token configured"
+            } else {
+                "no token configured"
+            }
+        );
+        println!("    - EigenCloud timeout: {}ms", verification.eigencloud_timeout_ms);
+        println!(
+            "    - Fallback: enabled={}, require_signed_receipts={}",
+            verification.fallback_enabled, verification.fallback_require_signed_receipts
+        );
+        if let Some(ref key_id) = verification.fallback_signing_key_id {
+            println!("    - Fallback signing key id: {}", key_id);
+        }
+        if let Some(ref chain_path) = verification.fallback_chain_path {
+            println!("    - Fallback chain path: {}", chain_path.display());
+        }
+
         println!();
         println!("To start the agent, run:");
         println!("  liquidclaw");
@@ -1731,6 +2412,234 @@ impl SetupWizard {
 impl Default for SetupWizard {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn normalize_variant(value: &str) -> String {
+    value.trim().to_ascii_lowercase().replace(['-', ' '], "_")
+}
+
+fn normalize_hyperliquid_network(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "testnet" | "test_net" => Some("testnet".to_string()),
+        "mainnet" | "main_net" => Some("mainnet".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_paper_live_policy(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "paper" | "paper_only" => Some("paper_only".to_string()),
+        "paper_first" => Some("paper_first".to_string()),
+        "live" | "live_allowed" => Some("live_allowed".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_custody_mode(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "operator" | "operator_wallet" => Some("operator_wallet".to_string()),
+        "user" | "user_wallet" => Some("user_wallet".to_string()),
+        "dual" | "dual_mode" => Some("dual_mode".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_kill_switch_behavior(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "pause" | "pause_agent" => Some("pause_agent".to_string()),
+        "cancel_open_orders" | "cancel_orders" => Some("cancel_open_orders".to_string()),
+        "cancel_and_flatten" | "flatten" => Some("cancel_and_flatten".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_verification_backend(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "eigencloud" | "eigencloud_primary" => Some("eigencloud_primary".to_string()),
+        "fallback" | "fallback_only" => Some("fallback_only".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_eigencloud_auth_scheme(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "bearer" => Some("bearer".to_string()),
+        "api_key" | "apikey" => Some("api_key".to_string()),
+        _ => None,
+    }
+}
+
+fn default_hyperliquid_api_base_url(network: &str) -> &'static str {
+    match normalize_hyperliquid_network(network).as_deref() {
+        Some("mainnet") => "https://api.hyperliquid.xyz",
+        _ => "https://api.hyperliquid-testnet.xyz",
+    }
+}
+
+fn default_hyperliquid_ws_url(network: &str) -> &'static str {
+    match normalize_hyperliquid_network(network).as_deref() {
+        Some("mainnet") => "wss://api.hyperliquid.xyz/ws",
+        _ => "wss://api.hyperliquid-testnet.xyz/ws",
+    }
+}
+
+fn default_fallback_chain_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".liquidclaw")
+        .join("receipts")
+        .join("receipt-chain.ndjson")
+}
+
+fn looks_like_http_url(value: &str) -> bool {
+    value.starts_with("http://") || value.starts_with("https://")
+}
+
+fn looks_like_ws_url(value: &str) -> bool {
+    value.starts_with("ws://") || value.starts_with("wss://")
+}
+
+fn is_hex_wallet_address(value: &str) -> bool {
+    value.len() == 42
+        && value.starts_with("0x")
+        && value
+            .chars()
+            .skip(2)
+            .all(|ch| ch.is_ascii_hexdigit())
+}
+
+fn mask_wallet_address(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 12 {
+        return format!("{}...", chars.iter().take(4).collect::<String>());
+    }
+    let prefix: String = chars.iter().take(6).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+    format!("{prefix}...{suffix}")
+}
+
+fn parse_positive_u64(raw: &str, field: &str) -> Result<u64, String> {
+    let value = raw
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("{field} must be a positive integer."))?;
+    if value == 0 {
+        return Err(format!("{field} must be > 0."));
+    }
+    Ok(value)
+}
+
+fn parse_non_negative_u64(raw: &str, field: &str) -> Result<u64, String> {
+    raw.trim()
+        .parse::<u64>()
+        .map_err(|_| format!("{field} must be a non-negative integer."))
+}
+
+fn parse_positive_u32(raw: &str, field: &str) -> Result<u32, String> {
+    let value = raw
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("{field} must be a positive integer."))?;
+    if value == 0 {
+        return Err(format!("{field} must be > 0."));
+    }
+    Ok(value)
+}
+
+fn parse_non_negative_u32(raw: &str, field: &str) -> Result<u32, String> {
+    raw.trim()
+        .parse::<u32>()
+        .map_err(|_| format!("{field} must be a non-negative integer."))
+}
+
+fn validate_wallet_policy_requirements(
+    custody_mode: &str,
+    operator_wallet_address: Option<&str>,
+    user_wallet_address: Option<&str>,
+) -> Result<(), String> {
+    if let Some(address) = operator_wallet_address
+        && !is_hex_wallet_address(address)
+    {
+        return Err("Operator wallet address must be a 0x-prefixed 40-hex address.".to_string());
+    }
+    if let Some(address) = user_wallet_address
+        && !is_hex_wallet_address(address)
+    {
+        return Err("User wallet address must be a 0x-prefixed 40-hex address.".to_string());
+    }
+
+    match custody_mode {
+        "operator_wallet" if operator_wallet_address.is_none() => {
+            Err("operator_wallet mode requires operator wallet address.".to_string())
+        }
+        "user_wallet" if user_wallet_address.is_none() => {
+            Err("user_wallet mode requires user wallet address.".to_string())
+        }
+        "dual_mode" if operator_wallet_address.is_none() || user_wallet_address.is_none() => {
+            Err("dual_mode requires both operator and user wallet addresses.".to_string())
+        }
+        "operator_wallet" | "user_wallet" | "dual_mode" => Ok(()),
+        other => Err(format!("Invalid custody mode '{other}'.")),
+    }
+}
+
+fn validate_verification_backend_requirements(
+    backend: &str,
+    fallback_enabled: bool,
+) -> Result<(), String> {
+    let Some(normalized_backend) = normalize_verification_backend(backend) else {
+        return Err(format!("Invalid verification backend '{backend}'."));
+    };
+
+    if normalized_backend == "fallback_only" && !fallback_enabled {
+        return Err("fallback_only backend requires fallback_enabled=true.".to_string());
+    }
+
+    Ok(())
+}
+
+fn prompt_wallet_address(
+    label: &str,
+    current: Option<&str>,
+    required: bool,
+) -> Result<Option<String>, SetupError> {
+    let hint = current
+        .map(mask_wallet_address)
+        .map(|masked| format!("current: {}", masked))
+        .unwrap_or_else(|| {
+            if required {
+                "required".to_string()
+            } else {
+                "optional".to_string()
+            }
+        });
+
+    loop {
+        let raw = optional_input(label, Some(&hint)).map_err(SetupError::Io)?;
+        let Some(raw) = raw else {
+            if required && current.is_none() {
+                print_error("This address is required for the selected custody mode.");
+                continue;
+            }
+            return Ok(current.map(|v| v.to_string()));
+        };
+
+        let candidate = raw.trim();
+        if candidate.is_empty() {
+            if required && current.is_none() {
+                print_error("This address is required for the selected custody mode.");
+                continue;
+            }
+            return Ok(current.map(|v| v.to_string()));
+        }
+
+        if !is_hex_wallet_address(candidate) {
+            print_error("Invalid address. Expected a 0x-prefixed 40-hex address.");
+            continue;
+        }
+
+        return Ok(Some(candidate.to_string()));
     }
 }
 
@@ -2196,6 +3105,166 @@ mod tests {
             Some("nearai".to_string())
         );
         assert_eq!(normalize_wizard_provider("tinfoil"), None);
+    }
+
+    #[test]
+    fn test_normalize_hyperliquid_runtime_inputs() {
+        assert_eq!(
+            normalize_hyperliquid_network("mainnet"),
+            Some("mainnet".to_string())
+        );
+        assert_eq!(
+            normalize_hyperliquid_network("test-net"),
+            Some("testnet".to_string())
+        );
+        assert_eq!(normalize_hyperliquid_network("invalid"), None);
+
+        assert_eq!(
+            normalize_paper_live_policy("paper"),
+            Some("paper_only".to_string())
+        );
+        assert_eq!(
+            normalize_paper_live_policy("live-allowed"),
+            Some("live_allowed".to_string())
+        );
+        assert_eq!(normalize_paper_live_policy("unknown"), None);
+
+        assert_eq!(
+            default_hyperliquid_api_base_url("mainnet"),
+            "https://api.hyperliquid.xyz"
+        );
+        assert_eq!(
+            default_hyperliquid_api_base_url("testnet"),
+            "https://api.hyperliquid-testnet.xyz"
+        );
+        assert_eq!(
+            default_hyperliquid_ws_url("mainnet"),
+            "wss://api.hyperliquid.xyz/ws"
+        );
+        assert_eq!(
+            default_hyperliquid_ws_url("testnet"),
+            "wss://api.hyperliquid-testnet.xyz/ws"
+        );
+    }
+
+    #[test]
+    fn test_normalize_wallet_and_verification_inputs() {
+        assert_eq!(
+            normalize_custody_mode("operator"),
+            Some("operator_wallet".to_string())
+        );
+        assert_eq!(
+            normalize_custody_mode("dual-mode"),
+            Some("dual_mode".to_string())
+        );
+        assert_eq!(
+            normalize_kill_switch_behavior("cancel_orders"),
+            Some("cancel_open_orders".to_string())
+        );
+        assert_eq!(
+            normalize_kill_switch_behavior("flatten"),
+            Some("cancel_and_flatten".to_string())
+        );
+
+        assert_eq!(
+            normalize_verification_backend("eigencloud"),
+            Some("eigencloud_primary".to_string())
+        );
+        assert_eq!(
+            normalize_verification_backend("fallback"),
+            Some("fallback_only".to_string())
+        );
+        assert_eq!(
+            normalize_eigencloud_auth_scheme("apiKey"),
+            Some("api_key".to_string())
+        );
+        assert_eq!(normalize_eigencloud_auth_scheme("oauth"), None);
+    }
+
+    #[test]
+    fn test_validate_wallet_policy_requirements() {
+        let valid_operator = "0x1234567890abcdef1234567890abcdef12345678";
+        let valid_user = "0xabcdef1234567890abcdef1234567890abcdef12";
+
+        assert!(
+            validate_wallet_policy_requirements("operator_wallet", Some(valid_operator), None)
+                .is_ok()
+        );
+        assert!(
+            validate_wallet_policy_requirements("user_wallet", None, Some(valid_user)).is_ok()
+        );
+        assert!(
+            validate_wallet_policy_requirements(
+                "dual_mode",
+                Some(valid_operator),
+                Some(valid_user)
+            )
+            .is_ok()
+        );
+
+        assert!(
+            validate_wallet_policy_requirements("operator_wallet", None, None)
+                .unwrap_err()
+                .contains("requires operator")
+        );
+        assert!(
+            validate_wallet_policy_requirements("user_wallet", None, None)
+                .unwrap_err()
+                .contains("requires user")
+        );
+        assert!(
+            validate_wallet_policy_requirements("dual_mode", Some(valid_operator), None)
+                .unwrap_err()
+                .contains("requires both")
+        );
+        assert!(
+            validate_wallet_policy_requirements("operator_wallet", Some("0xdeadbeef"), None)
+                .unwrap_err()
+                .contains("0x-prefixed 40-hex")
+        );
+    }
+
+    #[test]
+    fn test_validate_verification_backend_requirements() {
+        assert!(
+            validate_verification_backend_requirements("eigencloud_primary", false).is_ok()
+        );
+        assert!(
+            validate_verification_backend_requirements("fallback_only", true).is_ok()
+        );
+        assert!(
+            validate_verification_backend_requirements("fallback_only", false)
+                .unwrap_err()
+                .contains("requires fallback_enabled=true")
+        );
+        assert!(
+            validate_verification_backend_requirements("invalid", true)
+                .unwrap_err()
+                .contains("Invalid verification backend")
+        );
+    }
+
+    #[test]
+    fn test_url_and_number_validators() {
+        assert!(looks_like_http_url("https://example.com"));
+        assert!(!looks_like_http_url("wss://example.com/ws"));
+        assert!(looks_like_ws_url("wss://example.com/ws"));
+        assert!(!looks_like_ws_url("https://example.com"));
+
+        assert_eq!(parse_positive_u64("1", "Timeout").unwrap(), 1);
+        assert!(parse_positive_u64("0", "Timeout").is_err());
+        assert_eq!(parse_non_negative_u64("0", "Backoff").unwrap(), 0);
+        assert_eq!(parse_positive_u32("2", "Leverage").unwrap(), 2);
+        assert!(parse_positive_u32("0", "Leverage").is_err());
+        assert_eq!(parse_non_negative_u32("0", "Retries").unwrap(), 0);
+    }
+
+    #[test]
+    fn test_wallet_address_helpers() {
+        let address = "0x1234567890abcdef1234567890abcdef12345678";
+        assert!(is_hex_wallet_address(address));
+        assert!(!is_hex_wallet_address("0x1234"));
+        assert_eq!(mask_wallet_address(address), "0x1234...5678");
     }
 
     #[test]
