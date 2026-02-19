@@ -180,7 +180,7 @@ Acceptance:
 
 ### WS-2.1 Command and UX Upgrades
 
-- [ ] Add crypto-native command aliases and workflows:
+- [x] Add crypto-native command aliases and workflows:
   - `/positions`
   - `/exposure`
   - `/funding`
@@ -190,22 +190,36 @@ Acceptance:
   - `/resume-agent`
   - `/verify <receipt-id>`
   - `/receipts <agent-id>`
+  - Delivered in runtime:
+    - System command parser canonicalizes aliases for positions/exposure/funding/risk plus pause/resume and receipt/verify variants.
+    - REPL slash completion/help now exposes the WS-2 command set, including `/verify <receipt-id>` and `/receipts <agent-id>`.
+    - Command handlers return deterministic workflow acknowledgements while Hyperliquid execution and receipt-index backends remain pending in WS-3/WS-5.
   - Files: `src/agent/commands.rs`, `src/agent/submission.rs`, `src/channels/repl.rs`
 
-- [ ] Add typo-tolerant command suggestions for unknown slash commands.
+- [x] Add typo-tolerant command suggestions for unknown slash commands.
+  - Delivered in runtime:
+    - Unknown slash commands now return edit-distance-based suggestions (top 1-3 candidates) and always include `Try /help`.
   - Files: `src/agent/commands.rs`
 
 ### WS-2.2 REPL Status and Incident Surface
 
-- [ ] Replace generic processing/status lines with domain-meaningful statuses for intent, execution, and verification stages.
+- [x] Replace generic processing/status lines with domain-meaningful statuses for intent, execution, and verification stages.
+  - Delivered in runtime:
+    - Agent emits structured runtime stage events (`intent`, `execution`, `verification`) with stage states (`started`, `completed`, `failed`, `blocked`, `awaiting_input`).
+    - Intent labels are surfaced as stable identifiers (for example `command.positions`, `job.status`, `chat.message`).
   - Files: `src/channels/repl.rs`, `src/agent/thread_ops.rs`, `src/agent/router.rs`
 
-- [ ] Add structured error explanations for auth, channel, MCP, and verification failures.
+- [x] Add structured error explanations for auth, channel, MCP, and verification failures.
+  - Delivered in runtime:
+    - `StatusUpdate::Status` now carries a JSON envelope (`kind=ws2_runtime_status`, `version=1`) with optional structured incident payload.
+    - REPL decodes and renders failure domain, code, retryability, and message for auth/channel/MCP/verification incidents.
   - Files: `src/channels/repl.rs`, `src/error.rs`, `src/llm/session.rs`
 
 Acceptance:
 
 - REPL operates as a professional fund-manager console with actionable, crypto-specific control and diagnostics.
+
+WS-2 status (2026-02-19): 4 of 4 scoped checklist items delivered for command parsing/surface, typo suggestions, runtime stage signaling, and structured incident rendering. Hyperliquid execution, receipt verification backends, and receipt index remain tracked in WS-3 through WS-5.
 
 ## WS-3: Hyperliquid Intent and Execution Pipeline
 

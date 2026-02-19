@@ -106,6 +106,21 @@ pub struct Settings {
     #[serde(default)]
     pub heartbeat: HeartbeatSettings,
 
+    // === Step 8: Hyperliquid Runtime Profile ===
+    /// Hyperliquid runtime profile.
+    #[serde(default)]
+    pub hyperliquid_runtime: HyperliquidRuntimeSettings,
+
+    // === Step 9: Wallet and Vault Policy ===
+    /// Wallet and vault policy settings.
+    #[serde(default)]
+    pub wallet_vault_policy: WalletVaultPolicySettings,
+
+    // === Step 10: Verification Backend ===
+    /// Verification backend settings with signed fallback policy.
+    #[serde(default)]
+    pub verification_backend: VerificationBackendSettings,
+
     // === Advanced Settings (not asked during setup, editable via CLI) ===
     /// Agent behavior configuration.
     #[serde(default)]
@@ -292,6 +307,207 @@ impl Default for HeartbeatSettings {
             interval_secs: default_heartbeat_interval(),
             notify_channel: None,
             notify_user: None,
+        }
+    }
+}
+
+/// Hyperliquid runtime profile settings (Wizard Step 8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HyperliquidRuntimeSettings {
+    /// Hyperliquid network: "testnet" or "mainnet".
+    #[serde(default = "default_hyperliquid_network")]
+    pub network: String,
+
+    /// Hyperliquid API base URL override.
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+
+    /// Hyperliquid WebSocket URL override.
+    #[serde(default)]
+    pub ws_url: Option<String>,
+
+    /// Request timeout in milliseconds.
+    #[serde(default = "default_hyperliquid_timeout_ms")]
+    pub timeout_ms: u64,
+
+    /// Maximum retry attempts for recoverable failures.
+    #[serde(default = "default_hyperliquid_max_retries")]
+    pub max_retries: u32,
+
+    /// Backoff delay between retries in milliseconds.
+    #[serde(default = "default_hyperliquid_retry_backoff_ms")]
+    pub retry_backoff_ms: u64,
+
+    /// Runtime policy: "paper_only", "paper_first", or "live_allowed".
+    #[serde(default = "default_hyperliquid_paper_live_policy")]
+    pub paper_live_policy: String,
+}
+
+fn default_hyperliquid_network() -> String {
+    "testnet".to_string()
+}
+
+fn default_hyperliquid_timeout_ms() -> u64 {
+    10_000
+}
+
+fn default_hyperliquid_max_retries() -> u32 {
+    3
+}
+
+fn default_hyperliquid_retry_backoff_ms() -> u64 {
+    500
+}
+
+fn default_hyperliquid_paper_live_policy() -> String {
+    "paper_first".to_string()
+}
+
+impl Default for HyperliquidRuntimeSettings {
+    fn default() -> Self {
+        Self {
+            network: default_hyperliquid_network(),
+            api_base_url: None,
+            ws_url: None,
+            timeout_ms: default_hyperliquid_timeout_ms(),
+            max_retries: default_hyperliquid_max_retries(),
+            retry_backoff_ms: default_hyperliquid_retry_backoff_ms(),
+            paper_live_policy: default_hyperliquid_paper_live_policy(),
+        }
+    }
+}
+
+/// Wallet and vault policy settings (Wizard Step 9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalletVaultPolicySettings {
+    /// Custody mode: "operator_wallet", "user_wallet", or "dual_mode".
+    #[serde(default = "default_wallet_custody_mode")]
+    pub custody_mode: String,
+
+    /// Operator wallet address.
+    #[serde(default)]
+    pub operator_wallet_address: Option<String>,
+
+    /// User wallet address.
+    #[serde(default)]
+    pub user_wallet_address: Option<String>,
+
+    /// Vault address.
+    #[serde(default)]
+    pub vault_address: Option<String>,
+
+    /// Maximum allowed position size in USD units.
+    #[serde(default = "default_max_position_size_usd")]
+    pub max_position_size_usd: u64,
+
+    /// Maximum allowed leverage.
+    #[serde(default = "default_leverage_cap")]
+    pub leverage_cap: u32,
+
+    /// Whether kill switch protections are enabled.
+    #[serde(default = "default_true")]
+    pub kill_switch_enabled: bool,
+
+    /// Kill switch action policy: "pause_agent", "cancel_open_orders", "cancel_and_flatten".
+    #[serde(default = "default_kill_switch_behavior")]
+    pub kill_switch_behavior: String,
+}
+
+fn default_wallet_custody_mode() -> String {
+    "operator_wallet".to_string()
+}
+
+fn default_max_position_size_usd() -> u64 {
+    1_000
+}
+
+fn default_leverage_cap() -> u32 {
+    2
+}
+
+fn default_kill_switch_behavior() -> String {
+    "pause_agent".to_string()
+}
+
+impl Default for WalletVaultPolicySettings {
+    fn default() -> Self {
+        Self {
+            custody_mode: default_wallet_custody_mode(),
+            operator_wallet_address: None,
+            user_wallet_address: None,
+            vault_address: None,
+            max_position_size_usd: default_max_position_size_usd(),
+            leverage_cap: default_leverage_cap(),
+            kill_switch_enabled: true,
+            kill_switch_behavior: default_kill_switch_behavior(),
+        }
+    }
+}
+
+/// Verification backend settings (Wizard Step 10).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationBackendSettings {
+    /// Verification backend policy: "eigencloud_primary" or "fallback_only".
+    #[serde(default = "default_verification_backend")]
+    pub backend: String,
+
+    /// EigenCloud endpoint URL.
+    #[serde(default)]
+    pub eigencloud_endpoint: Option<String>,
+
+    /// EigenCloud auth scheme: "bearer" or "api_key".
+    #[serde(default = "default_eigencloud_auth_scheme")]
+    pub eigencloud_auth_scheme: String,
+
+    /// EigenCloud auth token.
+    #[serde(default)]
+    pub eigencloud_auth_token: Option<String>,
+
+    /// EigenCloud request timeout in milliseconds.
+    #[serde(default = "default_verification_timeout_ms")]
+    pub eigencloud_timeout_ms: u64,
+
+    /// Enable signed local fallback receipt-chain.
+    #[serde(default = "default_true")]
+    pub fallback_enabled: bool,
+
+    /// Signing key identifier for fallback receipts.
+    #[serde(default)]
+    pub fallback_signing_key_id: Option<String>,
+
+    /// Storage path for fallback receipt-chain records.
+    #[serde(default)]
+    pub fallback_chain_path: Option<PathBuf>,
+
+    /// Require signed fallback receipts.
+    #[serde(default = "default_true")]
+    pub fallback_require_signed_receipts: bool,
+}
+
+fn default_verification_backend() -> String {
+    "eigencloud_primary".to_string()
+}
+
+fn default_eigencloud_auth_scheme() -> String {
+    "bearer".to_string()
+}
+
+fn default_verification_timeout_ms() -> u64 {
+    5_000
+}
+
+impl Default for VerificationBackendSettings {
+    fn default() -> Self {
+        Self {
+            backend: default_verification_backend(),
+            eigencloud_endpoint: None,
+            eigencloud_auth_scheme: default_eigencloud_auth_scheme(),
+            eigencloud_auth_token: None,
+            eigencloud_timeout_ms: default_verification_timeout_ms(),
+            fallback_enabled: true,
+            fallback_signing_key_id: None,
+            fallback_chain_path: None,
+            fallback_require_signed_receipts: true,
         }
     }
 }
@@ -1342,5 +1558,116 @@ mod tests {
         assert_eq!(s.tunnel.provider, Some("cloudflare".to_string()));
         assert_eq!(s.tunnel.cf_token, Some("cf_tok_xyz".to_string()));
         assert!(s.tunnel.ts_funnel);
+    }
+
+    #[test]
+    fn hyperliquid_wallet_verification_defaults_are_conservative() {
+        let settings = Settings::default();
+
+        assert_eq!(settings.hyperliquid_runtime.network, "testnet");
+        assert_eq!(
+            settings.hyperliquid_runtime.paper_live_policy,
+            "paper_first"
+        );
+        assert_eq!(settings.wallet_vault_policy.custody_mode, "operator_wallet");
+        assert_eq!(settings.wallet_vault_policy.max_position_size_usd, 1_000);
+        assert_eq!(settings.wallet_vault_policy.leverage_cap, 2);
+        assert!(settings.wallet_vault_policy.kill_switch_enabled);
+        assert_eq!(
+            settings.wallet_vault_policy.kill_switch_behavior,
+            "pause_agent"
+        );
+        assert_eq!(settings.verification_backend.backend, "eigencloud_primary");
+        assert!(settings.verification_backend.fallback_enabled);
+        assert!(
+            settings
+                .verification_backend
+                .fallback_require_signed_receipts
+        );
+    }
+
+    #[test]
+    fn hyperliquid_wallet_verification_db_round_trip() {
+        let settings = Settings {
+            hyperliquid_runtime: HyperliquidRuntimeSettings {
+                network: "mainnet".to_string(),
+                api_base_url: Some("https://api.hyperliquid.xyz".to_string()),
+                ws_url: Some("wss://api.hyperliquid.xyz/ws".to_string()),
+                timeout_ms: 12_000,
+                max_retries: 6,
+                retry_backoff_ms: 750,
+                paper_live_policy: "live_allowed".to_string(),
+            },
+            wallet_vault_policy: WalletVaultPolicySettings {
+                custody_mode: "dual_mode".to_string(),
+                operator_wallet_address: Some("0xoperator".to_string()),
+                user_wallet_address: Some("0xuser".to_string()),
+                vault_address: Some("0xvault".to_string()),
+                max_position_size_usd: 25_000,
+                leverage_cap: 4,
+                kill_switch_enabled: true,
+                kill_switch_behavior: "cancel_and_flatten".to_string(),
+            },
+            verification_backend: VerificationBackendSettings {
+                backend: "fallback_only".to_string(),
+                eigencloud_endpoint: Some("https://verify.eigencloud.example/v1".to_string()),
+                eigencloud_auth_scheme: "api_key".to_string(),
+                eigencloud_auth_token: Some("token_abc".to_string()),
+                eigencloud_timeout_ms: 7_500,
+                fallback_enabled: true,
+                fallback_signing_key_id: Some("receipt-key-1".to_string()),
+                fallback_chain_path: Some(PathBuf::from("/tmp/receipt-chain.ndjson")),
+                fallback_require_signed_receipts: true,
+            },
+            ..Default::default()
+        };
+
+        let map = settings.to_db_map();
+        let restored = Settings::from_db_map(&map);
+
+        assert_eq!(restored.hyperliquid_runtime.network, "mainnet");
+        assert_eq!(
+            restored.hyperliquid_runtime.api_base_url,
+            Some("https://api.hyperliquid.xyz".to_string())
+        );
+        assert_eq!(restored.wallet_vault_policy.custody_mode, "dual_mode");
+        assert_eq!(
+            restored.wallet_vault_policy.vault_address,
+            Some("0xvault".to_string())
+        );
+        assert_eq!(restored.verification_backend.backend, "fallback_only");
+        assert_eq!(
+            restored.verification_backend.fallback_chain_path,
+            Some(PathBuf::from("/tmp/receipt-chain.ndjson"))
+        );
+    }
+
+    #[test]
+    fn hyperliquid_wallet_verification_set_paths() {
+        let mut settings = Settings::default();
+
+        settings
+            .set("hyperliquid_runtime.paper_live_policy", "paper_only")
+            .unwrap();
+        settings
+            .set("wallet_vault_policy.max_position_size_usd", "2500")
+            .unwrap();
+        settings
+            .set(
+                "verification_backend.eigencloud_endpoint",
+                "https://verify.eigencloud.example/v1",
+            )
+            .unwrap();
+        settings
+            .set("verification_backend.fallback_enabled", "false")
+            .unwrap();
+
+        assert_eq!(settings.hyperliquid_runtime.paper_live_policy, "paper_only");
+        assert_eq!(settings.wallet_vault_policy.max_position_size_usd, 2500);
+        assert_eq!(
+            settings.verification_backend.eigencloud_endpoint,
+            Some("https://verify.eigencloud.example/v1".to_string())
+        );
+        assert!(!settings.verification_backend.fallback_enabled);
     }
 }

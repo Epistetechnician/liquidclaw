@@ -15,10 +15,55 @@ use crate::agent::session::{Session, ThreadState};
 use crate::agent::submission::SubmissionResult;
 use crate::channels::{IncomingMessage, StatusUpdate};
 use crate::context::JobContext;
-use crate::error::Error;
+use crate::error::{
+    Error, LlmError, RuntimeStage, RuntimeStageState, RuntimeStatusPayload, SafetyError,
+};
 use crate::llm::ChatMessage;
 
 impl Agent {
+    async fn send_runtime_status(&self, message: &IncomingMessage, payload: RuntimeStatusPayload) {
+        let _ = self
+            .channels
+            .send_status(
+                &message.channel,
+                StatusUpdate::Status(payload.to_status_line()),
+                &message.metadata,
+            )
+            .await;
+    }
+
+    async fn send_runtime_stage(
+        &self,
+        message: &IncomingMessage,
+        stage: RuntimeStage,
+        state: RuntimeStageState,
+        intent: Option<&str>,
+        detail: Option<&str>,
+    ) {
+        let mut payload = RuntimeStatusPayload::new(stage, state);
+        if let Some(intent) = intent {
+            payload = payload.with_intent(intent);
+        }
+        if let Some(detail) = detail {
+            payload = payload.with_detail(detail);
+        }
+        self.send_runtime_status(message, payload).await;
+    }
+
+    async fn send_runtime_error(
+        &self,
+        message: &IncomingMessage,
+        stage: RuntimeStage,
+        error: &Error,
+        intent: Option<&str>,
+    ) {
+        let mut payload = error.to_runtime_status_payload(stage);
+        if let Some(intent) = intent {
+            payload = payload.with_intent(intent);
+        }
+        self.send_runtime_status(message, payload).await;
+    }
+
     /// Hydrate a historical thread from DB into memory if not already present.
     ///
     /// Called before `resolve_thread` so that the session manager finds the
@@ -161,6 +206,15 @@ impl Agent {
             }
         }
 
+        self.send_runtime_stage(
+            message,
+            RuntimeStage::Intent,
+            RuntimeStageState::Started,
+            None,
+            Some("Classifying incoming message intent"),
+        )
+        .await;
+
         // Safety validation for user input
         let validation = self.safety().validate_input(content);
         if !validation.is_valid {
@@ -170,6 +224,11 @@ impl Agent {
                 .map(|e| format!("{}: {}", e.field, e.message))
                 .collect::<Vec<_>>()
                 .join("; ");
+            let error = Error::from(SafetyError::ValidationFailed {
+                reason: details.clone(),
+            });
+            self.send_runtime_error(message, RuntimeStage::Verification, &error, None)
+                .await;
             return Ok(SubmissionResult::error(format!(
                 "Input rejected by safety validation: {}",
                 details
@@ -181,6 +240,16 @@ impl Agent {
             .iter()
             .any(|rule| rule.action == crate::safety::PolicyAction::Block)
         {
+            let policy = violations
+                .iter()
+                .find(|rule| rule.action == crate::safety::PolicyAction::Block)
+                .map(|rule| rule.id.as_str())
+                .unwrap_or("unknown");
+            let error = Error::from(SafetyError::PolicyViolation {
+                rule: policy.to_string(),
+            });
+            self.send_runtime_error(message, RuntimeStage::Verification, &error, None)
+                .await;
             return Ok(SubmissionResult::error("Input rejected by safety policy."));
         }
 
@@ -192,9 +261,88 @@ impl Agent {
         };
 
         if let Some(intent) = self.router.route_command(&temp_message) {
+            let intent_label = intent.status_label();
+            self.send_runtime_stage(
+                message,
+                RuntimeStage::Intent,
+                RuntimeStageState::Completed,
+                Some(&intent_label),
+                Some("Parsed explicit command"),
+            )
+            .await;
+            self.send_runtime_stage(
+                message,
+                RuntimeStage::Execution,
+                RuntimeStageState::Started,
+                Some(&intent_label),
+                Some("Dispatching command handler"),
+            )
+            .await;
+
             // Explicit command like /status, /job, /list - handle directly
-            return self.handle_job_or_command(intent, message).await;
+            let result = self.handle_job_or_command(intent, message).await;
+            match &result {
+                Ok(SubmissionResult::NeedApproval { .. }) => {
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Execution,
+                        RuntimeStageState::AwaitingInput,
+                        Some(&intent_label),
+                        Some("Awaiting approval decision"),
+                    )
+                    .await;
+                }
+                Ok(SubmissionResult::Error { message: msg }) => {
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Execution,
+                        RuntimeStageState::Failed,
+                        Some(&intent_label),
+                        Some(msg),
+                    )
+                    .await;
+                }
+                Ok(SubmissionResult::Interrupted) => {
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Execution,
+                        RuntimeStageState::Blocked,
+                        Some(&intent_label),
+                        Some("Execution interrupted"),
+                    )
+                    .await;
+                }
+                Ok(_) => {
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Execution,
+                        RuntimeStageState::Completed,
+                        Some(&intent_label),
+                        Some("Command execution finished"),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    self.send_runtime_error(
+                        message,
+                        RuntimeStage::Execution,
+                        e,
+                        Some(&intent_label),
+                    )
+                    .await;
+                }
+            }
+            return result;
         }
+
+        self.send_runtime_stage(
+            message,
+            RuntimeStage::Intent,
+            RuntimeStageState::Completed,
+            Some("chat.message"),
+            Some("Parsed natural-language input"),
+        )
+        .await;
 
         // Natural language goes through the agentic loop
         // Job tools (create_job, list_jobs, etc.) are in the tool registry
@@ -263,12 +411,21 @@ impl Agent {
             thread.messages()
         };
 
+        self.send_runtime_stage(
+            message,
+            RuntimeStage::Execution,
+            RuntimeStageState::Started,
+            Some("chat.message"),
+            Some("Running execution loop"),
+        )
+        .await;
+
         // Send thinking status
         let _ = self
             .channels
             .send_status(
                 &message.channel,
-                StatusUpdate::Thinking("Processing...".into()),
+                StatusUpdate::Thinking("Execution stage: planning and running tools...".into()),
                 &message.metadata,
             )
             .await;
@@ -286,6 +443,14 @@ impl Agent {
             .ok_or_else(|| Error::from(crate::error::JobError::NotFound { id: thread_id }))?;
 
         if thread.state == ThreadState::Interrupted {
+            self.send_runtime_stage(
+                message,
+                RuntimeStage::Execution,
+                RuntimeStageState::Blocked,
+                Some("chat.message"),
+                Some("Execution interrupted"),
+            )
+            .await;
             let _ = self
                 .channels
                 .send_status(
@@ -300,26 +465,63 @@ impl Agent {
         // Complete, fail, or request approval
         match result {
             Ok(AgenticLoopResult::Response(response)) => {
+                self.send_runtime_stage(
+                    message,
+                    RuntimeStage::Execution,
+                    RuntimeStageState::Completed,
+                    Some("chat.message"),
+                    Some("Execution completed, verifying response"),
+                )
+                .await;
+                self.send_runtime_stage(
+                    message,
+                    RuntimeStage::Verification,
+                    RuntimeStageState::Started,
+                    Some("chat.message"),
+                    Some("Running output verification hooks"),
+                )
+                .await;
+
                 // Hook: TransformResponse — allow hooks to modify or reject the final response
-                let response = {
+                let (response, verification_state, verification_detail) = {
                     let event = crate::hooks::HookEvent::ResponseTransform {
                         user_id: message.user_id.clone(),
                         thread_id: thread_id.to_string(),
                         response: response.clone(),
                     };
                     match self.hooks().run(&event).await {
-                        Err(crate::hooks::HookError::Rejected { reason }) => {
-                            format!("[Response filtered: {}]", reason)
-                        }
-                        Err(err) => {
-                            format!("[Response blocked by hook policy: {}]", err)
-                        }
+                        Err(crate::hooks::HookError::Rejected { reason }) => (
+                            format!("[Response filtered: {}]", reason),
+                            RuntimeStageState::Blocked,
+                            format!("Response filtered by hook: {}", reason),
+                        ),
+                        Err(err) => (
+                            format!("[Response blocked by hook policy: {}]", err),
+                            RuntimeStageState::Blocked,
+                            format!("Response blocked by hook policy: {}", err),
+                        ),
                         Ok(crate::hooks::HookOutcome::Continue {
                             modified: Some(new_response),
-                        }) => new_response,
-                        _ => response, // fail-open: use original
+                        }) => (
+                            new_response,
+                            RuntimeStageState::Completed,
+                            "Response transformed by hook".to_string(),
+                        ),
+                        _ => (
+                            response,
+                            RuntimeStageState::Completed,
+                            "Response passed verification".to_string(),
+                        ), // fail-open: use original
                     }
                 };
+                self.send_runtime_stage(
+                    message,
+                    RuntimeStage::Verification,
+                    verification_state,
+                    Some("chat.message"),
+                    Some(&verification_detail),
+                )
+                .await;
 
                 thread.complete_turn(&response);
                 self.persist_response_chain(thread);
@@ -338,6 +540,14 @@ impl Agent {
                 Ok(SubmissionResult::response(response))
             }
             Ok(AgenticLoopResult::NeedApproval { pending }) => {
+                self.send_runtime_stage(
+                    message,
+                    RuntimeStage::Execution,
+                    RuntimeStageState::AwaitingInput,
+                    Some("chat.message"),
+                    Some("Tool execution requires approval"),
+                )
+                .await;
                 // Store pending approval in thread and update state
                 let request_id = pending.request_id;
                 let tool_name = pending.tool_name.clone();
@@ -360,6 +570,8 @@ impl Agent {
                 })
             }
             Err(e) => {
+                self.send_runtime_error(message, RuntimeStage::Execution, &e, Some("chat.message"))
+                    .await;
                 thread.fail_turn(e.to_string());
 
                 // Persist the user message even on failure
@@ -638,12 +850,29 @@ impl Agent {
             if let Some(thread) = sess.threads.get_mut(&thread_id) {
                 thread.await_approval(pending);
             }
+            self.send_runtime_stage(
+                message,
+                RuntimeStage::Verification,
+                RuntimeStageState::Failed,
+                Some("approval.response"),
+                Some("Approval request id mismatch"),
+            )
+            .await;
             return Ok(SubmissionResult::error(
                 "Request ID mismatch. Use the correct request ID.",
             ));
         }
 
         if approved {
+            self.send_runtime_stage(
+                message,
+                RuntimeStage::Execution,
+                RuntimeStageState::Started,
+                Some("approval.execution"),
+                Some("Executing approved tool call"),
+            )
+            .await;
+
             // If always, add to auto-approved set
             if always {
                 let mut sess = session.lock().await;
@@ -735,6 +964,14 @@ impl Agent {
             if let Some((ext_name, instructions)) =
                 detect_auth_awaiting(&pending.tool_name, &tool_result)
             {
+                self.send_runtime_stage(
+                    message,
+                    RuntimeStage::Execution,
+                    RuntimeStageState::AwaitingInput,
+                    Some("approval.execution"),
+                    Some("Execution paused pending extension authentication"),
+                )
+                .await;
                 let auth_data = parse_auth_result(&tool_result);
                 {
                     let mut sess = session.lock().await;
@@ -757,6 +994,16 @@ impl Agent {
                     )
                     .await;
                 return Ok(SubmissionResult::response(instructions));
+            }
+
+            if let Err(ref err) = tool_result {
+                self.send_runtime_error(
+                    message,
+                    RuntimeStage::Execution,
+                    err,
+                    Some("approval.execution"),
+                )
+                .await;
             }
 
             // Add tool result to context
@@ -794,6 +1041,30 @@ impl Agent {
 
             match result {
                 Ok(AgenticLoopResult::Response(response)) => {
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Execution,
+                        RuntimeStageState::Completed,
+                        Some("approval.execution"),
+                        Some("Execution completed, verifying response"),
+                    )
+                    .await;
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Verification,
+                        RuntimeStageState::Started,
+                        Some("approval.execution"),
+                        Some("Running response verification"),
+                    )
+                    .await;
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Verification,
+                        RuntimeStageState::Completed,
+                        Some("approval.execution"),
+                        Some("Verification completed"),
+                    )
+                    .await;
                     thread.complete_turn(&response);
                     self.persist_response_chain(thread);
                     let _ = self
@@ -809,6 +1080,14 @@ impl Agent {
                 Ok(AgenticLoopResult::NeedApproval {
                     pending: new_pending,
                 }) => {
+                    self.send_runtime_stage(
+                        message,
+                        RuntimeStage::Execution,
+                        RuntimeStageState::AwaitingInput,
+                        Some("approval.execution"),
+                        Some("Additional approval required"),
+                    )
+                    .await;
                     let request_id = new_pending.request_id;
                     let tool_name = new_pending.tool_name.clone();
                     let description = new_pending.description.clone();
@@ -830,6 +1109,13 @@ impl Agent {
                     })
                 }
                 Err(e) => {
+                    self.send_runtime_error(
+                        message,
+                        RuntimeStage::Execution,
+                        &e,
+                        Some("approval.execution"),
+                    )
+                    .await;
                     thread.fail_turn(e.to_string());
                     Ok(SubmissionResult::error(e.to_string()))
                 }
@@ -851,6 +1137,14 @@ impl Agent {
                     &message.metadata,
                 )
                 .await;
+            self.send_runtime_stage(
+                message,
+                RuntimeStage::Execution,
+                RuntimeStageState::Blocked,
+                Some("approval.execution"),
+                Some("User rejected tool execution"),
+            )
+            .await;
 
             Ok(SubmissionResult::response(format!(
                 "Tool '{}' was rejected. The agent will not execute this tool.\n\n\
@@ -873,6 +1167,14 @@ impl Agent {
         thread_id: Uuid,
     ) -> Result<Option<String>, Error> {
         let token = token.trim();
+        self.send_runtime_stage(
+            message,
+            RuntimeStage::Execution,
+            RuntimeStageState::Started,
+            Some("auth.token"),
+            Some("Submitting authentication token"),
+        )
+        .await;
 
         // Clear auth mode regardless of outcome
         {
@@ -884,7 +1186,19 @@ impl Agent {
 
         let ext_mgr = match self.deps.extension_manager.as_ref() {
             Some(mgr) => mgr,
-            None => return Ok(Some("Extension manager not available.".to_string())),
+            None => {
+                let error = Error::from(LlmError::AuthFailed {
+                    provider: pending.extension_name.clone(),
+                });
+                self.send_runtime_error(
+                    message,
+                    RuntimeStage::Execution,
+                    &error,
+                    Some("auth.token"),
+                )
+                .await;
+                return Ok(Some("Extension manager not available.".to_string()));
+            }
         };
 
         match ext_mgr.auth(&pending.extension_name, Some(token)).await {
@@ -919,6 +1233,14 @@ impl Agent {
                                 &message.metadata,
                             )
                             .await;
+                        self.send_runtime_stage(
+                            message,
+                            RuntimeStage::Execution,
+                            RuntimeStageState::Completed,
+                            Some("auth.token"),
+                            Some("Authentication and activation completed"),
+                        )
+                        .await;
                         Ok(Some(msg))
                     }
                     Err(e) => {
@@ -944,6 +1266,17 @@ impl Agent {
                                 &message.metadata,
                             )
                             .await;
+                        let error = Error::from(LlmError::SessionRenewalFailed {
+                            provider: pending.extension_name.clone(),
+                            reason: e.to_string(),
+                        });
+                        self.send_runtime_error(
+                            message,
+                            RuntimeStage::Execution,
+                            &error,
+                            Some("auth.token"),
+                        )
+                        .await;
                         Ok(Some(msg))
                     }
                 }
@@ -974,6 +1307,17 @@ impl Agent {
                         &message.metadata,
                     )
                     .await;
+                let error = Error::from(LlmError::SessionRenewalFailed {
+                    provider: pending.extension_name.clone(),
+                    reason: msg.clone(),
+                });
+                self.send_runtime_error(
+                    message,
+                    RuntimeStage::Execution,
+                    &error,
+                    Some("auth.token"),
+                )
+                .await;
                 Ok(Some(msg))
             }
             Err(e) => {
@@ -993,6 +1337,17 @@ impl Agent {
                         &message.metadata,
                     )
                     .await;
+                let error = Error::from(LlmError::SessionRenewalFailed {
+                    provider: pending.extension_name.clone(),
+                    reason: e.to_string(),
+                });
+                self.send_runtime_error(
+                    message,
+                    RuntimeStage::Execution,
+                    &error,
+                    Some("auth.token"),
+                )
+                .await;
                 Ok(Some(msg))
             }
         }
