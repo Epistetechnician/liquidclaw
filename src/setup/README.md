@@ -51,7 +51,7 @@ The `--no-onboard` CLI flag suppresses auto-detection.
 
 ---
 
-## The 7-Step Wizard
+## The 10-Step Wizard
 
 ### Overview
 
@@ -63,6 +63,9 @@ Step 4: Model Selection
 Step 5: Embeddings
 Step 6: Channel Configuration
 Step 7: Background Tasks (heartbeat)
+Step 8: Hyperliquid Runtime Profile
+Step 9: Wallet and Vault Policy
+Step 10: Verification Backend
        ↓
    save_and_summarize()
 ```
@@ -295,6 +298,94 @@ reuse NEAR/OpenAI embeddings options instead of provider-native embeddings.
 
 ---
 
+### Step 8: Hyperliquid Runtime Profile
+
+**Module:** `wizard.rs` → `step_hyperliquid_runtime_profile()`
+
+**Goal:** Configure Hyperliquid network targets, resiliency, and paper/live policy.
+
+**Flow:**
+1. Normalize current values (`network`, `paper_live_policy`) with safe defaults:
+   - network default: `testnet`
+   - policy default: `paper_first`
+2. Ask to keep current profile (default: yes)
+3. Prompt network (`testnet` / `mainnet`, aliases normalized)
+4. Configure endpoints:
+   - Keep network defaults (stores `api_base_url=None`, `ws_url=None`)
+   - Or set explicit overrides (must be `http(s)` for API and `ws(s)` for WebSocket)
+5. Prompt request timeout in milliseconds (`> 0`)
+6. Prompt max retries (`>= 0`)
+7. Prompt retry backoff in milliseconds (`>= 0`)
+8. Prompt paper/live policy (`paper_only`, `paper_first`, `live_allowed`)
+9. Safety confirmation for `mainnet + live_allowed`; decline forces `paper_first`
+10. Persist to `self.settings.hyperliquid_runtime`
+
+**Network defaults (used when overrides are unset):**
+- `testnet`: `https://api.hyperliquid-testnet.xyz`, `wss://api.hyperliquid-testnet.xyz/ws`
+- `mainnet`: `https://api.hyperliquid.xyz`, `wss://api.hyperliquid.xyz/ws`
+
+---
+
+### Step 9: Wallet and Vault Policy
+
+**Module:** `wizard.rs` → `step_wallet_vault_policy()`
+
+**Goal:** Configure custody mode and trading risk guardrails.
+
+**Flow:**
+1. Normalize current values with conservative defaults:
+   - custody: `operator_wallet`
+   - max position: `1000` USD
+   - leverage cap: `2`
+   - kill switch: enabled, behavior `pause_agent`
+2. Ask to keep current policy (default: yes)
+3. Prompt custody mode (`operator_wallet`, `user_wallet`, `dual_mode`)
+4. Prompt addresses:
+   - operator wallet required for `operator_wallet` and `dual_mode`
+   - user wallet required for `user_wallet` and `dual_mode`
+   - vault address optional
+5. Validate wallet/vault format: `0x` prefix + 40 hex chars
+6. Prompt max position size in USD (`> 0`)
+7. Prompt leverage cap (`> 0`)
+8. Prompt kill switch enabled/disabled
+9. If enabled: prompt behavior (`pause_agent`, `cancel_open_orders`, `cancel_and_flatten`)
+10. If disabled: force behavior to `pause_agent`
+11. Enforce custody/address requirements via `validate_wallet_policy_requirements()`
+12. Persist to `self.settings.wallet_vault_policy`
+
+---
+
+### Step 10: Verification Backend
+
+**Module:** `wizard.rs` → `step_verification_backend()`
+
+**Goal:** Configure primary verification path and local signed fallback receipts.
+
+**Flow:**
+1. Normalize current values with conservative defaults:
+   - backend: `eigencloud_primary`
+   - auth scheme: `bearer`
+   - fallback enabled: `true`
+   - require signed receipts: `true`
+2. Ask to keep current policy (default: yes)
+3. Prompt backend (`eigencloud_primary` / `fallback_only`)
+4. Prompt EigenCloud endpoint URL (optional; must be `http(s)` when provided)
+5. Prompt EigenCloud auth scheme (`bearer` / `api_key`)
+6. Prompt token handling:
+   - keep existing token
+   - or enter new token via `secret_input` (empty value unsets)
+7. Prompt EigenCloud timeout in milliseconds (`> 0`)
+8. Prompt fallback enabled/disabled
+9. If backend is `fallback_only` and fallback is disabled, fallback is force-enabled
+10. When fallback enabled:
+    - prompt fallback signing key id (optional)
+    - prompt fallback chain path (default: `~/.liquidclaw/receipts/receipt-chain.ndjson`)
+    - prompt whether signed fallback receipts are required
+11. Enforce backend/fallback constraints via `validate_verification_backend_requirements()`
+12. Persist to `self.settings.verification_backend`
+
+---
+
 ## Settings Persistence
 
 ### Two-Layer Architecture
@@ -340,11 +431,19 @@ Settings are serialized via `Settings::to_db_map()` as dotted paths:
 database_backend = "libsql"
 llm_backend = "nearai"
 selected_model = "anthropic/claude-sonnet-4-5"
-embeddings.enabled = "true"
+embeddings.enabled = true
 embeddings.provider = "nearai"
-channels.http_enabled = "true"
-heartbeat.enabled = "true"
-heartbeat.interval_secs = "300"
+channels.http_enabled = true
+heartbeat.enabled = true
+heartbeat.interval_secs = 300
+hyperliquid_runtime.network = "testnet"
+hyperliquid_runtime.paper_live_policy = "paper_first"
+wallet_vault_policy.custody_mode = "operator_wallet"
+wallet_vault_policy.max_position_size_usd = 1000
+wallet_vault_policy.kill_switch_enabled = true
+verification_backend.backend = "eigencloud_primary"
+verification_backend.fallback_enabled = true
+verification_backend.fallback_require_signed_receipts = true
 ```
 
 ### save_and_summarize()
@@ -412,6 +511,15 @@ pub struct Settings {
     // Step 7: Heartbeat
     pub heartbeat: HeartbeatSettings,        // enabled, interval, notify
 
+    // Step 8: Hyperliquid runtime profile
+    pub hyperliquid_runtime: HyperliquidRuntimeSettings, // network, endpoints, retries, paper/live
+
+    // Step 9: Wallet and vault policy
+    pub wallet_vault_policy: WalletVaultPolicySettings, // custody, wallets, risk, kill switch
+
+    // Step 10: Verification backend
+    pub verification_backend: VerificationBackendSettings, // eigencloud + local signed fallback
+
     // Advanced (not in wizard, set via `liquidclaw config set`)
     pub agent: AgentSettings,
     pub wasm: WasmSettings,
@@ -473,7 +581,7 @@ llm_compatible_api_key → encrypted API key
 | `secret_input(label)` | Hidden input (shows `*` per char), returns `SecretString` |
 | `confirm(label, default)` | `[Y/n]` or `[y/N]` prompt |
 | `print_header(text)` | Bold section header with underline |
-| `print_step(n, total, text)` | `[1/7] Step Name` |
+| `print_step(n, total, text)` | `[1/10] Step Name` |
 | `print_success(text)` | Green checkmark prefix |
 | `print_error(text)` | Red X prefix |
 | `print_info(text)` | Blue info prefix |
@@ -541,7 +649,7 @@ When changing the onboarding flow:
 
 1. Update this README first with the intended behavior change
 2. If adding a new wizard step:
-   - Add to the step enum in `run()`, adjust `total_steps`
+   - Add to `run()`, adjust `total_steps`
    - Add corresponding settings fields to `Settings`
    - Add `to_db_map` / `from_db_map` serialization
    - If the setting is needed before DB connection, add to `save_bootstrap_env()`
