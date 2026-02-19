@@ -1565,15 +1565,25 @@ mod tests {
         let settings = Settings::default();
 
         assert_eq!(settings.hyperliquid_runtime.network, "testnet");
-        assert_eq!(settings.hyperliquid_runtime.paper_live_policy, "paper_first");
+        assert_eq!(
+            settings.hyperliquid_runtime.paper_live_policy,
+            "paper_first"
+        );
         assert_eq!(settings.wallet_vault_policy.custody_mode, "operator_wallet");
         assert_eq!(settings.wallet_vault_policy.max_position_size_usd, 1_000);
         assert_eq!(settings.wallet_vault_policy.leverage_cap, 2);
         assert!(settings.wallet_vault_policy.kill_switch_enabled);
-        assert_eq!(settings.wallet_vault_policy.kill_switch_behavior, "pause_agent");
+        assert_eq!(
+            settings.wallet_vault_policy.kill_switch_behavior,
+            "pause_agent"
+        );
         assert_eq!(settings.verification_backend.backend, "eigencloud_primary");
         assert!(settings.verification_backend.fallback_enabled);
-        assert!(settings.verification_backend.fallback_require_signed_receipts);
+        assert!(
+            settings
+                .verification_backend
+                .fallback_require_signed_receipts
+        );
     }
 
     #[test]

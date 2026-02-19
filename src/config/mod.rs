@@ -453,16 +453,19 @@ impl VerificationBackendConfig {
             .or_else(|| settings.verification_backend.fallback_chain_path.clone())
             .unwrap_or_else(default_fallback_receipt_chain_path);
 
-        let require_signed_receipts = helpers::optional_env(
-            "VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS",
-        )?
-        .map(|s| s.parse())
-        .transpose()
-        .map_err(|e| ConfigError::InvalidValue {
-            key: "VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS".to_string(),
-            message: format!("must be 'true' or 'false': {e}"),
-        })?
-        .unwrap_or(settings.verification_backend.fallback_require_signed_receipts);
+        let require_signed_receipts =
+            helpers::optional_env("VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS")?
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|e| ConfigError::InvalidValue {
+                    key: "VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS".to_string(),
+                    message: format!("must be 'true' or 'false': {e}"),
+                })?
+                .unwrap_or(
+                    settings
+                        .verification_backend
+                        .fallback_require_signed_receipts,
+                );
 
         Ok(Self {
             backend,
@@ -477,7 +480,12 @@ impl VerificationBackendConfig {
             fallback: SignedFallbackReceiptChainConfig {
                 enabled: fallback_enabled,
                 signing_key_id: helpers::optional_env("VERIFICATION_FALLBACK_SIGNING_KEY_ID")?
-                    .or_else(|| settings.verification_backend.fallback_signing_key_id.clone()),
+                    .or_else(|| {
+                        settings
+                            .verification_backend
+                            .fallback_signing_key_id
+                            .clone()
+                    }),
                 chain_path,
                 require_signed_receipts,
             },
@@ -723,7 +731,10 @@ mod tests {
         assert!(wallet.kill_switch_enabled);
 
         let verification = VerificationBackendConfig::resolve(&settings).expect("verify resolve");
-        assert_eq!(verification.backend, VerificationBackendKind::EigenCloudPrimary);
+        assert_eq!(
+            verification.backend,
+            VerificationBackendKind::EigenCloudPrimary
+        );
         assert!(verification.fallback.enabled);
         assert!(verification.fallback.require_signed_receipts);
         assert!(
