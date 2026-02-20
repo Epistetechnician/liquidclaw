@@ -2,6 +2,7 @@
 //!
 //! Handles all API routes: chat, memory, jobs, health, and static file serving.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -218,6 +219,7 @@ pub async fn start_server(
         // Routines
         .route("/api/routines", get(routines_list_handler))
         .route("/api/routines/summary", get(routines_summary_handler))
+        .route("/api/routines/visibility", get(routines_visibility_handler))
         .route("/api/routines/{id}", get(routines_detail_handler))
         .route("/api/routines/{id}/trigger", post(routines_trigger_handler))
         .route("/api/routines/{id}/toggle", post(routines_toggle_handler))
@@ -248,6 +250,8 @@ pub async fn start_server(
             axum::routing::delete(settings_delete_handler),
         )
         // Gateway control plane
+        .route("/api/status/channels", get(status_channels_handler))
+        .route("/api/status/verification", get(status_verification_handler))
         .route("/api/gateway/status", get(gateway_status_handler))
         // OpenAI-compatible API
         .route(
@@ -2164,6 +2168,13 @@ async fn routines_detail_handler(
         })
         .collect();
 
+    let webhook_path =
+        crate::agent::routine_engine::routine_webhook_path(routine.id, &routine.trigger);
+    let webhook_secret_configured = match &routine.trigger {
+        crate::agent::routine::Trigger::Webhook { secret, .. } => Some(secret.is_some()),
+        _ => None,
+    };
+
     Ok(Json(RoutineDetailResponse {
         id: routine.id,
         name: routine.name.clone(),
@@ -2177,9 +2188,30 @@ async fn routines_detail_handler(
         next_fire_at: routine.next_fire_at.map(|dt| dt.to_rfc3339()),
         run_count: routine.run_count,
         consecutive_failures: routine.consecutive_failures,
+        status: crate::agent::routine_engine::routine_status_label(&routine).to_string(),
+        health: crate::agent::routine_engine::routine_health_label(&routine).to_string(),
         created_at: routine.created_at.to_rfc3339(),
+        trigger_channel: crate::agent::routine_engine::routine_trigger_channel(&routine.trigger),
+        webhook_path,
+        webhook_secret_configured,
         recent_runs,
     }))
+}
+
+async fn routines_visibility_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<RoutineTriggerVisibilityResponse>, (StatusCode, String)> {
+    let store = state.store.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Database not available".to_string(),
+    ))?;
+
+    let routines = store
+        .list_routines(&state.user_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(build_routine_visibility_response(&routines)))
 }
 
 async fn routines_trigger_handler(
@@ -2357,13 +2389,10 @@ fn routine_to_info(r: &crate::agent::routine::Routine) -> RoutineInfo {
         crate::agent::routine::RoutineAction::Lightweight { .. } => "lightweight",
         crate::agent::routine::RoutineAction::FullJob { .. } => "full_job",
     };
-
-    let status = if !r.enabled {
-        "disabled"
-    } else if r.consecutive_failures > 0 {
-        "failing"
-    } else {
-        "active"
+    let webhook_path = crate::agent::routine_engine::routine_webhook_path(r.id, &r.trigger);
+    let webhook_secret_configured = match &r.trigger {
+        crate::agent::routine::Trigger::Webhook { secret, .. } => Some(secret.is_some()),
+        _ => None,
     };
 
     RoutineInfo {
@@ -2378,7 +2407,130 @@ fn routine_to_info(r: &crate::agent::routine::Routine) -> RoutineInfo {
         next_fire_at: r.next_fire_at.map(|dt| dt.to_rfc3339()),
         run_count: r.run_count,
         consecutive_failures: r.consecutive_failures,
-        status: status.to_string(),
+        status: crate::agent::routine_engine::routine_status_label(r).to_string(),
+        health: crate::agent::routine_engine::routine_health_label(r).to_string(),
+        trigger_channel: crate::agent::routine_engine::routine_trigger_channel(&r.trigger),
+        webhook_path,
+        webhook_secret_configured,
+    }
+}
+
+#[derive(Default)]
+struct ChannelRoutineAccumulator {
+    total_routines: u64,
+    enabled_routines: u64,
+    failing_routines: u64,
+    last_run_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn status_from_failures(enabled: u64, failing: u64) -> &'static str {
+    if enabled == 0 {
+        "idle"
+    } else if failing == 0 {
+        "healthy"
+    } else if failing < enabled {
+        "degraded"
+    } else {
+        "failing"
+    }
+}
+
+fn build_routine_visibility_response(
+    routines: &[crate::agent::routine::Routine],
+) -> RoutineTriggerVisibilityResponse {
+    let mut channels: BTreeMap<String, ChannelRoutineAccumulator> = BTreeMap::new();
+    let mut webhook_routes = Vec::new();
+    let mut webhook_total = 0u64;
+    let mut webhook_enabled = 0u64;
+    let mut webhook_with_secret = 0u64;
+    let mut webhook_failing = 0u64;
+
+    for routine in routines {
+        if let Some(channel_name) =
+            crate::agent::routine_engine::routine_trigger_channel(&routine.trigger)
+        {
+            let entry = channels.entry(channel_name).or_default();
+            entry.total_routines += 1;
+            if routine.enabled {
+                entry.enabled_routines += 1;
+            }
+            if routine.enabled && routine.consecutive_failures > 0 {
+                entry.failing_routines += 1;
+            }
+            if let Some(last_run_at) = routine.last_run_at
+                && match entry.last_run_at {
+                    Some(current) => last_run_at > current,
+                    None => true,
+                }
+            {
+                entry.last_run_at = Some(last_run_at);
+            }
+        }
+
+        if let crate::agent::routine::Trigger::Webhook { secret, .. } = &routine.trigger {
+            webhook_total += 1;
+            if routine.enabled {
+                webhook_enabled += 1;
+            }
+            if secret.is_some() {
+                webhook_with_secret += 1;
+            }
+            if routine.enabled && routine.consecutive_failures > 0 {
+                webhook_failing += 1;
+            }
+
+            webhook_routes.push(WebhookRouteInfo {
+                routine_id: routine.id,
+                routine_name: routine.name.clone(),
+                path: crate::agent::routine_engine::routine_webhook_path(
+                    routine.id,
+                    &routine.trigger,
+                )
+                .unwrap_or_else(|| format!("/hooks/routine/{}", routine.id)),
+                enabled: routine.enabled,
+                secret_configured: secret.is_some(),
+                status: crate::agent::routine_engine::routine_health_label(routine).to_string(),
+            });
+        }
+    }
+
+    let channel_rows = channels
+        .into_iter()
+        .map(|(channel, row)| {
+            let healthy_routines = row.enabled_routines.saturating_sub(row.failing_routines);
+            RoutineChannelHealth {
+                channel,
+                total_routines: row.total_routines,
+                enabled_routines: row.enabled_routines,
+                healthy_routines,
+                failing_routines: row.failing_routines,
+                status: status_from_failures(row.enabled_routines, row.failing_routines)
+                    .to_string(),
+                last_run_at: row.last_run_at.map(|dt| dt.to_rfc3339()),
+            }
+        })
+        .collect();
+
+    webhook_routes.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.routine_name.cmp(&b.routine_name))
+    });
+
+    RoutineTriggerVisibilityResponse {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        channels: channel_rows,
+        webhook: WebhookTriggerVisibility {
+            total_routines: webhook_total,
+            enabled_routines: webhook_enabled,
+            with_secret: webhook_with_secret,
+            status: if webhook_total == 0 {
+                "none".to_string()
+            } else {
+                status_from_failures(webhook_enabled, webhook_failing).to_string()
+            },
+            routes: webhook_routes,
+        },
     }
 }
 
@@ -2507,9 +2659,219 @@ async fn settings_import_handler(
 
 // --- Gateway control plane handlers ---
 
+async fn load_effective_settings(state: &GatewayState) -> crate::settings::Settings {
+    let Some(store) = state.store.as_ref() else {
+        return crate::settings::Settings::default();
+    };
+
+    match store.get_all_settings(&state.user_id).await {
+        Ok(map) => crate::settings::Settings::from_db_map(&map),
+        Err(e) => {
+            tracing::warn!("Failed to load settings for status surfaces: {}", e);
+            crate::settings::Settings::default()
+        }
+    }
+}
+
+async fn build_channel_status_response(
+    state: &GatewayState,
+    settings: &crate::settings::Settings,
+) -> ChannelStatusResponse {
+    let message_pipeline_ready = state.msg_tx.read().await.is_some();
+    let sse_connections = state.sse.connection_count();
+    let ws_connections = state
+        .ws_tracker
+        .as_ref()
+        .map(|t| t.connection_count())
+        .unwrap_or(0);
+
+    let mut channels = Vec::new();
+    channels.push(ChannelStatusInfo {
+        name: "gateway".to_string(),
+        configured: true,
+        enabled: true,
+        healthy: message_pipeline_ready,
+        status: if message_pipeline_ready {
+            "healthy".to_string()
+        } else {
+            "degraded".to_string()
+        },
+        detail: serde_json::json!({
+            "message_pipeline_ready": message_pipeline_ready,
+            "sse_connections": sse_connections,
+            "ws_connections": ws_connections,
+            "max_connections": state.sse.max_connections(),
+            "remaining_capacity": state.sse.remaining_capacity(),
+        }),
+    });
+
+    let http_enabled = settings.channels.http_enabled;
+    let http_configured = settings.channels.http_port.is_some();
+    let http_healthy = !http_enabled || http_configured;
+    channels.push(ChannelStatusInfo {
+        name: "http_webhook".to_string(),
+        configured: http_configured,
+        enabled: http_enabled,
+        healthy: http_healthy,
+        status: if !http_enabled {
+            "disabled".to_string()
+        } else if http_healthy {
+            "healthy".to_string()
+        } else {
+            "degraded".to_string()
+        },
+        detail: serde_json::json!({
+            "host": settings.channels.http_host.clone(),
+            "port": settings.channels.http_port,
+        }),
+    });
+
+    let wasm_enabled = settings.channels.wasm_channels_enabled;
+    let wasm_configured = !settings.channels.wasm_channels.is_empty();
+    let wasm_healthy = !wasm_enabled || wasm_configured;
+    channels.push(ChannelStatusInfo {
+        name: "wasm_channels".to_string(),
+        configured: wasm_configured,
+        enabled: wasm_enabled,
+        healthy: wasm_healthy,
+        status: if !wasm_enabled {
+            "disabled".to_string()
+        } else if wasm_healthy {
+            "healthy".to_string()
+        } else {
+            "idle".to_string()
+        },
+        detail: serde_json::json!({
+            "configured_channels": settings.channels.wasm_channels.clone(),
+            "channels_dir": settings
+                .channels
+                .wasm_channels_dir
+                .as_ref()
+                .map(|p| p.display().to_string()),
+        }),
+    });
+
+    let overall = if channels.iter().any(|c| c.enabled && !c.healthy) {
+        "degraded"
+    } else {
+        "healthy"
+    };
+
+    ChannelStatusResponse {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        status: overall.to_string(),
+        channels,
+    }
+}
+
+fn build_verification_status_response(
+    settings: &crate::settings::Settings,
+) -> VerificationStatusResponse {
+    let v = &settings.verification_backend;
+    let backend = v.backend.clone();
+
+    let token_required = !matches!(v.eigencloud_auth_scheme.as_str(), "none");
+    let primary_configured =
+        v.eigencloud_endpoint.is_some() && (!token_required || v.eigencloud_auth_token.is_some());
+    let backend_status = if backend == "fallback_only" {
+        "fallback_only".to_string()
+    } else if primary_configured {
+        "configured".to_string()
+    } else {
+        "missing_config".to_string()
+    };
+
+    let fallback_signing_key_configured = v.fallback_signing_key_id.is_some();
+    let fallback_chain_path = v
+        .fallback_chain_path
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let fallback_status = if !v.fallback_enabled {
+        "disabled".to_string()
+    } else if v.fallback_require_signed_receipts && !fallback_signing_key_configured {
+        "missing_signing_key".to_string()
+    } else if fallback_chain_path.is_none() {
+        "missing_chain_path".to_string()
+    } else {
+        "configured".to_string()
+    };
+
+    let overall = if backend == "fallback_only" {
+        if v.fallback_enabled && fallback_status == "configured" {
+            "healthy"
+        } else {
+            "degraded"
+        }
+    } else if backend_status == "configured" {
+        "healthy"
+    } else if v.fallback_enabled && fallback_status == "configured" {
+        "degraded"
+    } else {
+        "failing"
+    };
+
+    VerificationStatusResponse {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        status: overall.to_string(),
+        backend,
+        backend_status,
+        eigencloud: VerificationPrimarySurface {
+            configured: primary_configured,
+            endpoint: v.eigencloud_endpoint.clone(),
+            auth_scheme: v.eigencloud_auth_scheme.clone(),
+            token_configured: v.eigencloud_auth_token.is_some(),
+            timeout_ms: v.eigencloud_timeout_ms,
+            status: if primary_configured {
+                "configured".to_string()
+            } else {
+                "missing_config".to_string()
+            },
+        },
+        fallback: VerificationFallbackSurface {
+            enabled: v.fallback_enabled,
+            require_signed_receipts: v.fallback_require_signed_receipts,
+            signing_key_configured: fallback_signing_key_configured,
+            chain_path: fallback_chain_path,
+            status: fallback_status,
+        },
+    }
+}
+
+async fn status_channels_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Json<ChannelStatusResponse> {
+    let settings = load_effective_settings(&state).await;
+    Json(build_channel_status_response(&state, &settings).await)
+}
+
+async fn status_verification_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Json<VerificationStatusResponse> {
+    let settings = load_effective_settings(&state).await;
+    Json(build_verification_status_response(&settings))
+}
+
 async fn gateway_status_handler(
     State(state): State<Arc<GatewayState>>,
 ) -> Json<GatewayStatusResponse> {
+    let settings = load_effective_settings(&state).await;
+    let channel_surface = build_channel_status_response(&state, &settings).await;
+    let verification_surface = build_verification_status_response(&settings);
+    let routine_webhook_status = if let Some(store) = state.store.as_ref() {
+        match store.list_routines(&state.user_id).await {
+            Ok(routines) => Some(build_routine_visibility_response(&routines).webhook.status),
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to build routine visibility for gateway status: {}",
+                    e
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let sse_connections = state.sse.connection_count();
     let ws_connections = state
         .ws_tracker
@@ -2521,6 +2883,9 @@ async fn gateway_status_handler(
         sse_connections,
         ws_connections,
         total_connections: sse_connections + ws_connections,
+        channel_status: channel_surface.status,
+        verification_status: verification_surface.status,
+        routine_webhook_status,
     })
 }
 
@@ -2529,6 +2894,10 @@ struct GatewayStatusResponse {
     sse_connections: u64,
     ws_connections: u64,
     total_connections: u64,
+    channel_status: String,
+    verification_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routine_webhook_status: Option<String>,
 }
 
 #[cfg(test)]

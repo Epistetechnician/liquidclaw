@@ -42,6 +42,54 @@ pub struct RoutineEngine {
     event_cache: Arc<RwLock<Vec<(Uuid, Routine, Regex)>>>,
 }
 
+/// Human-readable runtime status used by existing routine list surfaces.
+pub fn routine_status_label(routine: &Routine) -> &'static str {
+    if !routine.enabled {
+        "disabled"
+    } else if routine.consecutive_failures > 0 {
+        "failing"
+    } else {
+        "active"
+    }
+}
+
+/// Health-oriented status for operator status surfaces.
+pub fn routine_health_label(routine: &Routine) -> &'static str {
+    if !routine.enabled {
+        "disabled"
+    } else if routine.consecutive_failures == 0 {
+        "healthy"
+    } else if routine.consecutive_failures < 3 {
+        "degraded"
+    } else {
+        "failing"
+    }
+}
+
+/// Resolve the routine trigger channel for visibility surfaces.
+pub fn routine_trigger_channel(trigger: &Trigger) -> Option<String> {
+    match trigger {
+        Trigger::Event {
+            channel: Some(channel),
+            ..
+        } => Some(channel.clone()),
+        Trigger::Event { channel: None, .. } => Some("any".to_string()),
+        Trigger::Webhook { .. } => Some("webhook".to_string()),
+        _ => None,
+    }
+}
+
+/// Resolve the effective webhook path (defaulting to `/hooks/routine/{id}`).
+pub fn routine_webhook_path(routine_id: Uuid, trigger: &Trigger) -> Option<String> {
+    match trigger {
+        Trigger::Webhook { path, .. } => Some(
+            path.clone()
+                .unwrap_or_else(|| format!("/hooks/routine/{routine_id}")),
+        ),
+        _ => None,
+    }
+}
+
 impl RoutineEngine {
     pub fn new(
         config: RoutineConfig,
@@ -131,7 +179,11 @@ impl RoutineEngine {
                 continue;
             }
 
-            let detail = truncate(&message.content, 200);
+            let detail = format!(
+                "channel={} matched={}",
+                message.channel,
+                truncate(&message.content, 180)
+            );
             self.spawn_fire(routine.clone(), "event", Some(detail));
             fired += 1;
         }
@@ -569,7 +621,15 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::routine::{NotifyConfig, RunStatus};
+    use crate::agent::routine::{
+        NotifyConfig, Routine, RoutineAction, RoutineGuardrails, RunStatus, Trigger,
+    };
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use super::{
+        routine_health_label, routine_status_label, routine_trigger_channel, routine_webhook_path,
+    };
 
     #[test]
     fn test_notification_gating() {
@@ -597,5 +657,73 @@ mod tests {
         ] {
             let _ = status.to_string();
         }
+    }
+
+    #[test]
+    fn test_routine_status_and_health_labels() {
+        let now = Utc::now();
+        let mut routine = Routine {
+            id: Uuid::new_v4(),
+            name: "nightly".to_string(),
+            description: "nightly checks".to_string(),
+            user_id: "default".to_string(),
+            enabled: true,
+            trigger: Trigger::Manual,
+            action: RoutineAction::Lightweight {
+                prompt: "check".to_string(),
+                context_paths: Vec::new(),
+                max_tokens: 128,
+            },
+            guardrails: RoutineGuardrails::default(),
+            notify: NotifyConfig::default(),
+            last_run_at: None,
+            next_fire_at: None,
+            run_count: 0,
+            consecutive_failures: 0,
+            state: serde_json::json!({}),
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(routine_status_label(&routine), "active");
+        assert_eq!(routine_health_label(&routine), "healthy");
+
+        routine.consecutive_failures = 1;
+        assert_eq!(routine_status_label(&routine), "failing");
+        assert_eq!(routine_health_label(&routine), "degraded");
+
+        routine.consecutive_failures = 4;
+        assert_eq!(routine_health_label(&routine), "failing");
+
+        routine.enabled = false;
+        assert_eq!(routine_status_label(&routine), "disabled");
+        assert_eq!(routine_health_label(&routine), "disabled");
+    }
+
+    #[test]
+    fn test_routine_trigger_channel_and_webhook_path() {
+        let event = Trigger::Event {
+            channel: Some("telegram".to_string()),
+            pattern: "deploy".to_string(),
+        };
+        assert_eq!(routine_trigger_channel(&event).as_deref(), Some("telegram"));
+
+        let any_event = Trigger::Event {
+            channel: None,
+            pattern: "deploy".to_string(),
+        };
+        assert_eq!(routine_trigger_channel(&any_event).as_deref(), Some("any"));
+
+        let webhook = Trigger::Webhook {
+            path: None,
+            secret: None,
+        };
+        assert_eq!(
+            routine_trigger_channel(&webhook).as_deref(),
+            Some("webhook")
+        );
+        assert_eq!(
+            routine_webhook_path(Uuid::nil(), &webhook).as_deref(),
+            Some("/hooks/routine/00000000-0000-0000-0000-000000000000")
+        );
     }
 }

@@ -560,6 +560,13 @@ pub struct RoutineInfo {
     pub run_count: u64,
     pub consecutive_failures: u32,
     pub status: String,
+    pub health: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_secret_configured: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -590,7 +597,15 @@ pub struct RoutineDetailResponse {
     pub next_fire_at: Option<String>,
     pub run_count: u64,
     pub consecutive_failures: u32,
+    pub status: String,
+    pub health: String,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_secret_configured: Option<bool>,
     pub recent_runs: Vec<RoutineRunInfo>,
 }
 
@@ -603,6 +618,43 @@ pub struct RoutineRunInfo {
     pub status: String,
     pub result_summary: Option<String>,
     pub tokens_used: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoutineTriggerVisibilityResponse {
+    pub generated_at: String,
+    pub channels: Vec<RoutineChannelHealth>,
+    pub webhook: WebhookTriggerVisibility,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoutineChannelHealth {
+    pub channel: String,
+    pub total_routines: u64,
+    pub enabled_routines: u64,
+    pub healthy_routines: u64,
+    pub failing_routines: u64,
+    pub status: String,
+    pub last_run_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WebhookTriggerVisibility {
+    pub total_routines: u64,
+    pub enabled_routines: u64,
+    pub with_secret: u64,
+    pub status: String,
+    pub routes: Vec<WebhookRouteInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WebhookRouteInfo {
+    pub routine_id: Uuid,
+    pub routine_name: String,
+    pub path: String,
+    pub enabled: bool,
+    pub secret_configured: bool,
+    pub status: String,
 }
 
 // --- Settings ---
@@ -640,6 +692,52 @@ pub struct SettingsExportResponse {
 pub struct HealthResponse {
     pub status: &'static str,
     pub channel: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChannelStatusResponse {
+    pub generated_at: String,
+    pub status: String,
+    pub channels: Vec<ChannelStatusInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChannelStatusInfo {
+    pub name: String,
+    pub configured: bool,
+    pub enabled: bool,
+    pub healthy: bool,
+    pub status: String,
+    pub detail: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VerificationStatusResponse {
+    pub generated_at: String,
+    pub status: String,
+    pub backend: String,
+    pub backend_status: String,
+    pub eigencloud: VerificationPrimarySurface,
+    pub fallback: VerificationFallbackSurface,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VerificationPrimarySurface {
+    pub configured: bool,
+    pub endpoint: Option<String>,
+    pub auth_scheme: String,
+    pub token_configured: bool,
+    pub timeout_ms: u64,
+    pub status: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VerificationFallbackSurface {
+    pub enabled: bool,
+    pub require_signed_receipts: bool,
+    pub signing_key_configured: bool,
+    pub chain_path: Option<String>,
+    pub status: String,
 }
 
 #[cfg(test)]
