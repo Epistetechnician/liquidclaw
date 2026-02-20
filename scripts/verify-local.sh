@@ -7,6 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "== LiquidClaw local verification =="
 RUST_TOOLCHAIN="1.92.0"
