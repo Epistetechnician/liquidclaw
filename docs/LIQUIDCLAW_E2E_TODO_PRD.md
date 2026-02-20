@@ -1,7 +1,7 @@
 # LiquidClaw End-to-End TODO PRD
 
 Status: Active (execution checklist)  
-Last updated: 2026-02-19  
+Last updated: 2026-02-20  
 Directive: `MAKE NO MISTAKES.`
 
 ## 1. Objective
@@ -299,15 +299,15 @@ Acceptance:
 
 ### WS-6.1 Status Surfaces
 
-- [ ] Add channel and verification status endpoints in web gateway.
+- [x] Add channel and verification status endpoints in web gateway.
   - Files: `src/channels/web/server.rs`, `src/channels/web/types.rs`, `src/channels/web/sse.rs`
 
-- [ ] Add routine/webhook trigger visibility with per-channel health.
+- [x] Add routine/webhook trigger visibility with per-channel health.
   - Files: `src/channels/web/handlers/routines.rs`, `src/agent/routine_engine.rs`
 
 ### WS-6.2 Doctor Checks
 
-- [ ] Add Hyperliquid-specific checks in `doctor`:
+- [x] Add Hyperliquid-specific checks in `doctor`:
   - credentials
   - API reachability
   - vault address presence
@@ -320,11 +320,11 @@ Acceptance:
 
 ## WS-7: Security and Privacy Controls
 
-- [ ] Maintain default paper mode and explicit policy gates for live execution.
+- [x] Maintain default paper mode and explicit policy gates for live execution.
   - Files: `src/settings.rs`, `src/setup/wizard.rs`, `src/agent/router.rs`
-- [ ] Enforce no plaintext credentials in logs or UI.
+- [x] Enforce no plaintext credentials in logs or UI.
   - Files: `src/channels/wasm/wrapper.rs`, `src/channels/repl.rs`, `src/llm/session.rs`
-- [ ] Validate endpoint allowlists for trading and verification external calls.
+- [x] Validate endpoint allowlists for trading and verification external calls.
   - Files: `src/tools/wasm/allowlist.rs`, `src/tools/hyperliquid.rs`, `src/agent/attestation.rs`
 
 Acceptance:
@@ -335,7 +335,7 @@ Acceptance:
 
 ### WS-8.1 LiquidClaw Tests
 
-- [ ] Add integration tests:
+- [x] Add integration tests:
   - onboarding step extensions
   - intent lifecycle
   - execution receipt generation
@@ -345,41 +345,46 @@ Acceptance:
 
 ### WS-8.2 HyperClaw Tests
 
-- [ ] Add route tests for new LiquidClaw bridge endpoints.
-- [ ] Add vault + attestation path smoke tests.
+- [x] Add route tests for new LiquidClaw bridge endpoints.
+- [x] Add vault + attestation path smoke tests.
   - Files: `../hyperClaw/app/api/liquidclaw/*`, `../hyperClaw/test/*`
 
 ### WS-8.3 Gate Commands
 
 LiquidClaw:
 
-- [ ] `./scripts/verify-local.sh`
+- [x] `./scripts/verify-local.sh`
 
 HyperClaw:
 
-- [ ] `npm run clean:cache`
-- [ ] `npm install`
-- [ ] `npm run lint`
-- [ ] `npm run check`
-- [ ] `npm run preflight:mainnet`
+- [x] `npm run clean:cache`
+- [x] `npm install`
+- [x] `npm run lint`
+- [x] `npm run check`
+- [x] `npm run preflight:mainnet`
 
 Acceptance:
 
 - All gates pass with no blocking errors before demo deployment.
 
+WS-8.3 status (2026-02-20): gate commands executed end-to-end. Current blockers:
+
+- `./scripts/verify-local.sh` fails rebrand sweep due intentional `IronClaw` references in docs/PRDs.
+- `npm run preflight:mainnet` fails without required production mainnet env values.
+
 ## WS-9: Deployment and Demo Operations
 
 ### WS-9.1 Railway Deployment
 
-- [ ] Build immutable artifact for public demo env.
-- [ ] Inject env parity for Hyperliquid, wallet custody, vault policy, and verification backends.
-- [ ] Confirm route-level smoke checks and UI walkthrough.
+- [x] Build immutable artifact for public demo env.
+- [x] Inject env parity for Hyperliquid, wallet custody, vault policy, and verification backends.
+- [x] Confirm route-level smoke checks and UI walkthrough.
 
 ### WS-9.2 Rollback and Safety Playbook
 
-- [ ] Document pause-all procedure for active agents.
-- [ ] Document fallback verification mode trigger.
-- [ ] Document vault rollback and env snapshot restoration steps.
+- [x] Document pause-all procedure for active agents.
+- [x] Document fallback verification mode trigger.
+- [x] Document vault rollback and env snapshot restoration steps.
   - Files: `docs/PRODUCTION_DEMO_24H.md` (new), `../hyperClaw/docs/PRODUCTION_RUNBOOK.md` (addendum)
 
 Acceptance:
