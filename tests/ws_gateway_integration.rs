@@ -298,6 +298,83 @@ async fn test_gateway_status_endpoint() {
 }
 
 #[tokio::test]
+async fn test_channel_status_reporting_endpoint() {
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
+
+    // Open one WS connection so gateway channel detail has live counters.
+    let _ws = connect_ws(addr).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("http://{}/api/status/channels", addr))
+        .header("Authorization", format!("Bearer {}", AUTH_TOKEN))
+        .send()
+        .await
+        .expect("Failed to fetch channel status");
+
+    assert_eq!(resp.status(), 200);
+
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["status"], "healthy");
+
+    let channels = body["channels"]
+        .as_array()
+        .expect("channels should be an array");
+    assert!(channels.len() >= 3);
+
+    let gateway = channels
+        .iter()
+        .find(|entry| entry["name"] == "gateway")
+        .expect("gateway channel should exist");
+    assert_eq!(gateway["enabled"].as_bool(), Some(true));
+    assert_eq!(gateway["healthy"].as_bool(), Some(true));
+    assert_eq!(gateway["status"], "healthy");
+    assert_eq!(gateway["detail"]["ws_connections"].as_u64(), Some(1));
+
+    let http = channels
+        .iter()
+        .find(|entry| entry["name"] == "http_webhook")
+        .expect("http_webhook channel should exist");
+    assert_eq!(http["status"], "disabled");
+
+    let wasm = channels
+        .iter()
+        .find(|entry| entry["name"] == "wasm_channels")
+        .expect("wasm_channels entry should exist");
+    assert_eq!(wasm["status"], "disabled");
+}
+
+#[tokio::test]
+async fn test_verification_status_endpoint_reports_fallback_state() {
+    let Some((addr, _state, _agent_rx)) = start_test_server().await else {
+        return;
+    };
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("http://{}/api/status/verification", addr))
+        .header("Authorization", format!("Bearer {}", AUTH_TOKEN))
+        .send()
+        .await
+        .expect("Failed to fetch verification status");
+
+    assert_eq!(resp.status(), 200);
+
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["backend"], "eigencloud_primary");
+    assert_eq!(body["backend_status"], "missing_config");
+    assert_eq!(body["status"], "failing");
+
+    let fallback = &body["fallback"];
+    assert_eq!(fallback["enabled"].as_bool(), Some(true));
+    assert_eq!(fallback["require_signed_receipts"].as_bool(), Some(true));
+    assert_eq!(fallback["status"], "missing_signing_key");
+}
+
+#[tokio::test]
 async fn test_ws_no_auth_rejected() {
     let Some((addr, _state, _agent_rx)) = start_test_server().await else {
         return;
