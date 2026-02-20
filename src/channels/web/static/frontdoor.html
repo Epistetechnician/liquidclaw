@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LiquidClaw Session Gateway</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/frontdoor.css">
+</head>
+<body>
+  <div class="bg-noise"></div>
+  <main class="frontdoor-shell">
+    <section class="hero-card">
+      <p class="eyebrow">LiquidClaw Live Gateway</p>
+      <h1>Create Your Enclaved Agent Session</h1>
+      <p class="hero-copy">
+        Connect wallet, sign an authorization message, complete required configuration, and launch a dedicated EigenCompute enclave.
+      </p>
+      <div class="status-strip" id="bootstrap-status">Loading gateway configuration...</div>
+    </section>
+
+    <section class="panel" id="wallet-panel">
+      <h2>1. Wallet Auth</h2>
+      <div class="field-grid">
+        <label>
+          <span>Wallet Address</span>
+          <input id="wallet-address" type="text" placeholder="Connect wallet to populate" readonly>
+        </label>
+        <label>
+          <span>Chain ID</span>
+          <input id="wallet-chain-id" type="text" placeholder="-" readonly>
+        </label>
+      </div>
+      <label>
+        <span>Privy User ID</span>
+        <input id="privy-user-id" type="text" placeholder="did:privy:... (required when configured)">
+      </label>
+      <div class="actions">
+        <button id="connect-wallet-btn" class="btn-primary">Connect Wallet</button>
+      </div>
+      <p class="hint">
+        Use a Privy-linked wallet provider in your browser, then sign the generated authorization challenge.
+      </p>
+      <div class="error-text" id="wallet-error"></div>
+    </section>
+
+    <section class="panel" id="config-panel">
+      <h2>2. Mandatory Session Configuration</h2>
+      <form id="config-form">
+        <div class="field-grid">
+          <label>
+            <span>Profile Name</span>
+            <input id="profile-name" name="profile_name" type="text" maxlength="64" required placeholder="alpha-user-v1">
+          </label>
+          <label>
+            <span>Hyperliquid Network</span>
+            <select id="hyperliquid-network" name="hyperliquid_network" required>
+              <option value="testnet">testnet</option>
+              <option value="mainnet">mainnet</option>
+            </select>
+          </label>
+          <label>
+            <span>Execution Policy</span>
+            <select id="paper-live-policy" name="paper_live_policy" required>
+              <option value="paper_only">paper_only</option>
+              <option value="paper_first">paper_first</option>
+              <option value="live_allowed">live_allowed</option>
+            </select>
+          </label>
+          <label>
+            <span>Max Position (USD)</span>
+            <input id="max-position-usd" name="max_position_size_usd" type="number" min="1" max="10000000" value="1000" required>
+          </label>
+          <label>
+            <span>Leverage Cap</span>
+            <input id="leverage-cap" name="leverage_cap" type="number" min="1" max="20" value="2" required>
+          </label>
+          <label class="checkbox-label">
+            <input id="enable-memory" name="enable_memory" type="checkbox" checked>
+            <span>Enable memory/autonomous context tools</span>
+          </label>
+        </div>
+        <label class="checkbox-label terms">
+          <input id="accept-terms" name="accept_terms" type="checkbox" required>
+          <span>I understand this launches dedicated infrastructure and enforces the selected risk profile.</span>
+        </label>
+        <div class="actions">
+          <button id="launch-session-btn" class="btn-primary" type="submit">Sign And Launch Enclave</button>
+        </div>
+      </form>
+      <div class="error-text" id="config-error"></div>
+    </section>
+
+    <section class="panel loading-panel hidden" id="loading-panel">
+      <h2>3. Enclave Provisioning</h2>
+      <div class="loader-wrap">
+        <div class="orbital-loader">
+          <div class="ring ring-a"></div>
+          <div class="ring ring-b"></div>
+          <div class="ring ring-c"></div>
+          <span class="loader-core">TEE</span>
+        </div>
+      </div>
+      <p class="loader-title" id="loading-title">Spinning up your personal enclave...</p>
+      <p class="loader-copy" id="loading-copy">Allocating isolated runtime, sealing session config, and syncing gateway policies.</p>
+      <div class="loader-progress-track">
+        <div class="loader-progress-fill" id="loader-progress-fill"></div>
+      </div>
+      <div class="session-kv" id="session-kv"></div>
+      <div class="actions hidden" id="ready-actions">
+        <a id="open-instance-link" class="btn-primary" href="#" target="_self" rel="noopener">Open Personal Instance</a>
+      </div>
+      <div class="error-text" id="loading-error"></div>
+    </section>
+  </main>
+  <script src="/frontdoor.js"></script>
+</body>
+</html>

@@ -144,6 +144,8 @@ pub struct GatewayState {
     pub skill_registry: Option<Arc<std::sync::RwLock<crate::skills::SkillRegistry>>>,
     /// Skill catalog for searching the ClawHub registry.
     pub skill_catalog: Option<Arc<crate::skills::catalog::SkillCatalog>>,
+    /// Frontdoor wallet-auth/session provisioning flow (user-facing mode).
+    pub frontdoor: Option<Arc<crate::channels::web::frontdoor::FrontdoorService>>,
     /// Rate limiter for chat endpoints (30 messages per 60 seconds).
     pub chat_rate_limiter: RateLimiter,
 }
@@ -171,7 +173,18 @@ pub async fn start_server(
             })?;
 
     // Public routes (no auth)
-    let public = Router::new().route("/api/health", get(health_handler));
+    let public = Router::new()
+        .route("/api/health", get(health_handler))
+        .route("/api/frontdoor/bootstrap", get(frontdoor_bootstrap_handler))
+        .route(
+            "/api/frontdoor/challenge",
+            post(frontdoor_challenge_handler),
+        )
+        .route("/api/frontdoor/verify", post(frontdoor_verify_handler))
+        .route(
+            "/api/frontdoor/session/{session_id}",
+            get(frontdoor_session_handler),
+        );
 
     // Protected routes (require auth)
     let auth_state = AuthState { token: auth_token };
@@ -267,8 +280,11 @@ pub async fn start_server(
     // Static file routes (no auth, served from embedded strings)
     let statics = Router::new()
         .route("/", get(index_handler))
+        .route("/gateway", get(gateway_index_handler))
         .route("/style.css", get(css_handler))
-        .route("/app.js", get(js_handler));
+        .route("/app.js", get(js_handler))
+        .route("/frontdoor.css", get(frontdoor_css_handler))
+        .route("/frontdoor.js", get(frontdoor_js_handler));
 
     // Project file serving (behind auth to prevent unauthorized file access).
     let projects = Router::new()
@@ -332,7 +348,15 @@ pub async fn start_server(
 
 // --- Static file handlers ---
 
-async fn index_handler() -> Html<&'static str> {
+async fn index_handler(State(state): State<Arc<GatewayState>>) -> Html<&'static str> {
+    if state.frontdoor.is_some() {
+        Html(include_str!("static/frontdoor.html"))
+    } else {
+        Html(include_str!("static/index.html"))
+    }
+}
+
+async fn gateway_index_handler() -> Html<&'static str> {
     Html(include_str!("static/index.html"))
 }
 
@@ -350,6 +374,20 @@ async fn js_handler() -> impl IntoResponse {
     )
 }
 
+async fn frontdoor_css_handler() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css")],
+        include_str!("static/frontdoor.css"),
+    )
+}
+
+async fn frontdoor_js_handler() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript")],
+        include_str!("static/frontdoor.js"),
+    )
+}
+
 // --- Health ---
 
 async fn health_handler() -> Json<HealthResponse> {
@@ -357,6 +395,72 @@ async fn health_handler() -> Json<HealthResponse> {
         status: "healthy",
         channel: "gateway",
     })
+}
+
+// --- Frontdoor handlers ---
+
+async fn frontdoor_bootstrap_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Json<FrontdoorBootstrapResponse> {
+    if let Some(frontdoor) = &state.frontdoor {
+        Json(frontdoor.bootstrap())
+    } else {
+        Json(FrontdoorBootstrapResponse {
+            enabled: false,
+            require_privy: false,
+            privy_app_id: None,
+            poll_interval_ms: 1500,
+            mandatory_steps: Vec::new(),
+        })
+    }
+}
+
+async fn frontdoor_challenge_handler(
+    State(state): State<Arc<GatewayState>>,
+    Json(req): Json<FrontdoorChallengeRequest>,
+) -> Result<Json<FrontdoorChallengeResponse>, (StatusCode, String)> {
+    let frontdoor = state.frontdoor.as_ref().ok_or((
+        StatusCode::NOT_FOUND,
+        "Frontdoor provisioning is not enabled".to_string(),
+    ))?;
+    frontdoor
+        .create_challenge(req)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn frontdoor_verify_handler(
+    State(state): State<Arc<GatewayState>>,
+    Json(req): Json<FrontdoorVerifyRequest>,
+) -> Result<Json<FrontdoorVerifyResponse>, (StatusCode, String)> {
+    let frontdoor = state.frontdoor.as_ref().ok_or((
+        StatusCode::NOT_FOUND,
+        "Frontdoor provisioning is not enabled".to_string(),
+    ))?;
+    frontdoor
+        .clone()
+        .verify_and_start(req)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn frontdoor_session_handler(
+    State(state): State<Arc<GatewayState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<FrontdoorSessionResponse>, (StatusCode, String)> {
+    let frontdoor = state.frontdoor.as_ref().ok_or((
+        StatusCode::NOT_FOUND,
+        "Frontdoor provisioning is not enabled".to_string(),
+    ))?;
+    let session_id = Uuid::parse_str(session_id.trim())
+        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid session id".to_string()))?;
+    frontdoor
+        .get_session(session_id)
+        .await
+        .map(Json)
+        .ok_or((StatusCode::NOT_FOUND, "session not found".to_string()))
 }
 
 // --- Chat handlers ---

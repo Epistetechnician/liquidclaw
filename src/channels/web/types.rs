@@ -686,6 +686,86 @@ pub struct SettingsExportResponse {
     pub settings: std::collections::HashMap<String, serde_json::Value>,
 }
 
+// --- Frontdoor Provisioning ---
+
+#[derive(Debug, Serialize)]
+pub struct FrontdoorBootstrapResponse {
+    pub enabled: bool,
+    pub require_privy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privy_app_id: Option<String>,
+    pub poll_interval_ms: u64,
+    pub mandatory_steps: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FrontdoorChallengeRequest {
+    pub wallet_address: String,
+    #[serde(default)]
+    pub privy_user_id: Option<String>,
+    #[serde(default)]
+    pub chain_id: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FrontdoorChallengeResponse {
+    pub session_id: String,
+    pub wallet_address: String,
+    pub message: String,
+    pub expires_at: String,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FrontdoorUserConfig {
+    pub profile_name: String,
+    pub hyperliquid_network: String,
+    pub paper_live_policy: String,
+    pub max_position_size_usd: u64,
+    pub leverage_cap: u32,
+    #[serde(default)]
+    pub enable_memory: bool,
+    pub accept_terms: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FrontdoorVerifyRequest {
+    pub session_id: String,
+    pub wallet_address: String,
+    #[serde(default)]
+    pub privy_user_id: Option<String>,
+    pub message: String,
+    pub signature: String,
+    pub config: FrontdoorUserConfig,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FrontdoorVerifyResponse {
+    pub session_id: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FrontdoorSessionResponse {
+    pub session_id: String,
+    pub wallet_address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privy_user_id: Option<String>,
+    pub version: u64,
+    pub status: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+}
+
 // --- Health ---
 
 #[derive(Debug, Serialize)]

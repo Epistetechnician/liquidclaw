@@ -15,6 +15,7 @@
 //! ```
 
 pub mod auth;
+pub mod frontdoor;
 pub mod log_layer;
 pub mod openai_compat;
 pub mod server;
@@ -87,6 +88,16 @@ impl GatewayChannel {
             llm_provider: None,
             skill_registry: None,
             skill_catalog: None,
+            frontdoor: config.frontdoor.clone().map(|fd| {
+                frontdoor::FrontdoorService::new(frontdoor::FrontdoorConfig {
+                    require_privy: fd.require_privy,
+                    privy_app_id: fd.privy_app_id,
+                    provision_command: fd.provision_command,
+                    default_instance_url: fd.default_instance_url,
+                    session_ttl_secs: fd.session_ttl_secs,
+                    poll_interval_ms: fd.poll_interval_ms,
+                })
+            }),
             chat_rate_limiter: server::RateLimiter::new(30, 60),
         });
 
@@ -116,6 +127,7 @@ impl GatewayChannel {
             llm_provider: self.state.llm_provider.clone(),
             skill_registry: self.state.skill_registry.clone(),
             skill_catalog: self.state.skill_catalog.clone(),
+            frontdoor: self.state.frontdoor.clone(),
             chat_rate_limiter: server::RateLimiter::new(30, 60),
         };
         mutate(&mut new_state);

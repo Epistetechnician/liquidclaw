@@ -41,6 +41,18 @@ pub struct GatewayConfig {
     /// Bearer token for authentication. Random hex generated at startup if unset.
     pub auth_token: Option<String>,
     pub user_id: String,
+    pub frontdoor: Option<GatewayFrontdoorConfig>,
+}
+
+/// Frontdoor provisioning configuration for user-facing enclave onboarding.
+#[derive(Debug, Clone)]
+pub struct GatewayFrontdoorConfig {
+    pub require_privy: bool,
+    pub privy_app_id: Option<String>,
+    pub provision_command: Option<String>,
+    pub default_instance_url: Option<String>,
+    pub session_ttl_secs: u64,
+    pub poll_interval_ms: u64,
 }
 
 impl ChannelsConfig {
@@ -67,6 +79,38 @@ impl ChannelsConfig {
             .map(|s| s.to_lowercase() == "true" || s == "1")
             .unwrap_or(true)
         {
+            let frontdoor_enabled = optional_env("GATEWAY_FRONTDOOR_ENABLED")?
+                .map(|s| s.to_lowercase() == "true" || s == "1")
+                .unwrap_or(false);
+            let frontdoor = if frontdoor_enabled {
+                Some(GatewayFrontdoorConfig {
+                    require_privy: optional_env("GATEWAY_FRONTDOOR_REQUIRE_PRIVY")?
+                        .map(|s| s.to_lowercase() != "false" && s != "0")
+                        .unwrap_or(true),
+                    privy_app_id: optional_env("GATEWAY_FRONTDOOR_PRIVY_APP_ID")?,
+                    provision_command: optional_env("GATEWAY_FRONTDOOR_PROVISION_COMMAND")?,
+                    default_instance_url: optional_env("GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL")?,
+                    session_ttl_secs: optional_env("GATEWAY_FRONTDOOR_SESSION_TTL_SECS")?
+                        .map(|s| s.parse())
+                        .transpose()
+                        .map_err(|e| ConfigError::InvalidValue {
+                            key: "GATEWAY_FRONTDOOR_SESSION_TTL_SECS".to_string(),
+                            message: format!("must be a valid integer: {e}"),
+                        })?
+                        .unwrap_or(900),
+                    poll_interval_ms: optional_env("GATEWAY_FRONTDOOR_POLL_INTERVAL_MS")?
+                        .map(|s| s.parse())
+                        .transpose()
+                        .map_err(|e| ConfigError::InvalidValue {
+                            key: "GATEWAY_FRONTDOOR_POLL_INTERVAL_MS".to_string(),
+                            message: format!("must be a valid integer: {e}"),
+                        })?
+                        .unwrap_or(1500),
+                })
+            } else {
+                None
+            };
+
             Some(GatewayConfig {
                 host: optional_env("GATEWAY_HOST")?.unwrap_or_else(|| "127.0.0.1".to_string()),
                 port: optional_env("GATEWAY_PORT")?
@@ -79,6 +123,7 @@ impl ChannelsConfig {
                     .unwrap_or(3000),
                 auth_token: optional_env("GATEWAY_AUTH_TOKEN")?,
                 user_id: optional_env("GATEWAY_USER_ID")?.unwrap_or_else(|| "default".to_string()),
+                frontdoor,
             })
         } else {
             None

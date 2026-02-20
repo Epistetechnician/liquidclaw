@@ -40,6 +40,7 @@ LiquidClaw is a Rust runtime for personal/operator AI workflows with:
 - Hyperliquid-first execution policy and paper/live guardrails.
 - Deterministic receipt-oriented workflow artifacts.
 - Local-first control plane (REPL + web gateway + optional webhook/channels).
+  - When frontdoor mode is enabled, `/` serves wallet/session provisioning and `/gateway` serves the legacy token-auth web UI.
 - Multi-layer security (WASM capability sandboxing, secrets isolation, content safety controls).
 - Extensible tool/channel system (built-ins, MCP, WASM components).
 
@@ -324,6 +325,9 @@ Core runtime:
 Gateway/channels:
 
 - `GATEWAY_ENABLED`, `GATEWAY_HOST`, `GATEWAY_PORT`, `GATEWAY_AUTH_TOKEN`
+- `GATEWAY_FRONTDOOR_ENABLED`, `GATEWAY_FRONTDOOR_REQUIRE_PRIVY`, `GATEWAY_FRONTDOOR_PRIVY_APP_ID`
+- `GATEWAY_FRONTDOOR_PROVISION_COMMAND`, `GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL`
+- `GATEWAY_FRONTDOOR_SESSION_TTL_SECS`, `GATEWAY_FRONTDOOR_POLL_INTERVAL_MS`
 - `HTTP_HOST`, `HTTP_PORT`, `HTTP_WEBHOOK_SECRET`
 - `WASM_CHANNELS_DIR`, `WASM_CHANNELS_ENABLED`
 
@@ -397,6 +401,7 @@ When changing Telegram channel source, run `./channels-src/telegram/build.sh` be
 - Local verification: `docs/LOCAL_VERIFICATION.md`
 - Channel builds: `docs/BUILDING_CHANNELS.md`
 - Telegram setup: `docs/TELEGRAM_SETUP.md`
+- Frontdoor provisioning flow: `docs/FRONTDOOR_ENCLAVE_FLOW.md`
 - Setup specification: `src/setup/README.md`
 - Parity tracking: `FEATURE_PARITY.md`
 - Changelog: `CHANGELOG.md`

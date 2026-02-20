@@ -59,6 +59,7 @@ async fn start_test_server() -> Option<(
         llm_provider: None,
         skill_registry: None,
         skill_catalog: None,
+        frontdoor: None,
         chat_rate_limiter: liquidclaw::channels::web::server::RateLimiter::new(30, 60),
     });
 
