@@ -755,7 +755,39 @@ pub struct FrontdoorUserConfig {
     pub gateway_auth_key: String,
     #[serde(default)]
     pub eigencloud_auth_key: Option<String>,
+    #[serde(default = "default_frontdoor_verification_backend")]
+    pub verification_backend: String,
+    #[serde(default)]
+    pub verification_eigencloud_endpoint: Option<String>,
+    #[serde(default = "default_frontdoor_eigencloud_auth_scheme")]
+    pub verification_eigencloud_auth_scheme: String,
+    #[serde(default = "default_frontdoor_eigencloud_timeout_ms")]
+    pub verification_eigencloud_timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub verification_fallback_enabled: bool,
+    #[serde(default)]
+    pub verification_fallback_signing_key_id: Option<String>,
+    #[serde(default)]
+    pub verification_fallback_chain_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub verification_fallback_require_signed_receipts: bool,
     pub accept_terms: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_frontdoor_verification_backend() -> String {
+    "eigencloud_primary".to_string()
+}
+
+fn default_frontdoor_eigencloud_auth_scheme() -> String {
+    "bearer".to_string()
+}
+
+fn default_frontdoor_eigencloud_timeout_ms() -> u64 {
+    5_000
 }
 
 #[derive(Debug, Deserialize)]

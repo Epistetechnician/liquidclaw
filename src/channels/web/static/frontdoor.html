@@ -141,7 +141,7 @@
           </label>
           <label>
             <span>User Wallet Address</span>
-            <input id="user-wallet-address" name="user_wallet_address" type="text" placeholder="0x... (required for user/dual)">
+            <input id="user-wallet-address" name="user_wallet_address" type="text" placeholder="0x... (auto-filled from connected wallet)">
           </label>
           <label>
             <span>Vault Address (optional)</span>
@@ -172,6 +172,36 @@
             <span>EigenCloud Auth Key (optional)</span>
             <input id="eigencloud-auth-key" name="eigencloud_auth_key" type="password" placeholder="Optional key passed to provisioner">
           </label>
+          <label>
+            <span>Verification Backend</span>
+            <select id="verification-backend" name="verification_backend" required>
+              <option value="eigencloud_primary">eigencloud_primary</option>
+              <option value="fallback_only">fallback_only</option>
+            </select>
+          </label>
+          <label>
+            <span>Verification Endpoint (optional)</span>
+            <input id="verification-eigencloud-endpoint" name="verification_eigencloud_endpoint" type="text" placeholder="https://verify-sepolia.eigencloud.xyz">
+          </label>
+          <label>
+            <span>Verification Auth Scheme</span>
+            <select id="verification-eigencloud-auth-scheme" name="verification_eigencloud_auth_scheme" required>
+              <option value="bearer">bearer</option>
+              <option value="api_key">api_key</option>
+            </select>
+          </label>
+          <label>
+            <span>Verification Timeout (ms)</span>
+            <input id="verification-eigencloud-timeout-ms" name="verification_eigencloud_timeout_ms" type="number" min="1" max="120000" value="5000" required>
+          </label>
+          <label>
+            <span>Fallback Signing Key ID (optional)</span>
+            <input id="verification-fallback-signing-key-id" name="verification_fallback_signing_key_id" type="text" maxlength="128" placeholder="optional signer id">
+          </label>
+          <label>
+            <span>Fallback Chain Path (optional)</span>
+            <input id="verification-fallback-chain-path" name="verification_fallback_chain_path" type="text" placeholder="/app/.liquidclaw/receipts/receipt-chain.ndjson">
+          </label>
           <label class="checkbox-label">
             <input id="kill-switch-enabled" name="kill_switch_enabled" type="checkbox" checked>
             <span>Enable kill switch protections</span>
@@ -179,6 +209,14 @@
           <label class="checkbox-label">
             <input id="enable-memory" name="enable_memory" type="checkbox" checked>
             <span>Enable memory/autonomous context tools</span>
+          </label>
+          <label class="checkbox-label">
+            <input id="verification-fallback-enabled" name="verification_fallback_enabled" type="checkbox" checked>
+            <span>Enable verification fallback chain</span>
+          </label>
+          <label class="checkbox-label">
+            <input id="verification-fallback-require-signed" name="verification_fallback_require_signed_receipts" type="checkbox" checked>
+            <span>Require signed fallback receipts</span>
           </label>
         </div>
         <label class="checkbox-label terms">

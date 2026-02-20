@@ -60,6 +60,14 @@ Template placeholders:
 - `{vault_address}`
 - `{gateway_auth_key}`
 - `{eigencloud_auth_key}`
+- `{verification_backend}`
+- `{verification_eigencloud_endpoint}`
+- `{verification_eigencloud_auth_scheme}`
+- `{verification_eigencloud_timeout_ms}`
+- `{verification_fallback_enabled}`
+- `{verification_fallback_signing_key_id}`
+- `{verification_fallback_chain_path}`
+- `{verification_fallback_require_signed_receipts}`
 - `{verify_app_base_url}`
 - `{config_json}`
 - `{config_b64}`
@@ -76,7 +84,9 @@ The bundled provisioner script also:
 
 - Sets per-instance `GATEWAY_AUTH_TOKEN` to the user-provided `gateway_auth_key`.
 - Applies runtime/wallet env overrides from frontdoor config before deploy.
-- Waits for instance health, then imports full settings (including copytrading profile) via `/api/settings/import`.
+- Forces wallet association by defaulting `wallet_vault_policy.user_wallet_address` to the connected wallet when not explicitly set.
+- Applies verification-backend overrides (`verification_backend.*`) for each spawned enclave.
+- Waits for instance health, then imports full settings (including copytrading + verification policy) via `/api/settings/import`.
 
 ### Static Fallback URL
 
@@ -133,6 +143,9 @@ Before provisioning, users must supply:
 - `information_sharing_scope`
 - `kill_switch_behavior`
 - `gateway_auth_key`
+- `verification_backend`
+- `verification_eigencloud_auth_scheme`
+- `verification_eigencloud_timeout_ms`
 - `accept_terms=true`
 
 Optional:
@@ -145,3 +158,13 @@ Optional:
 - `vault_address`
 - `eigencloud_auth_key`
 - `enable_memory`
+- `verification_eigencloud_endpoint`
+- `verification_fallback_enabled` (must be true if `verification_backend=fallback_only`)
+- `verification_fallback_signing_key_id`
+- `verification_fallback_chain_path`
+- `verification_fallback_require_signed_receipts`
+
+Additional enforcement:
+
+- If `custody_mode` is `user_wallet` or `dual_mode`, `user_wallet_address` must match the connected wallet.
+- `GATEWAY_FRONTDOOR_REQUIRE_PRIVY=true` requires `GATEWAY_FRONTDOOR_PRIVY_APP_ID` to be set; otherwise launch is blocked.

@@ -59,6 +59,8 @@ async function main() {
       "Gateway ready. Complete wallet + Privy auth, then sign launch authorization.",
       "ok"
     );
+    syncWalletLinkedInputs(false);
+    syncVerificationControls();
   } catch (err) {
     setBootstrapStatus("Failed to load gateway bootstrap.", "warn");
     disableLaunch("Bootstrap unavailable");
@@ -67,6 +69,13 @@ async function main() {
 }
 
 function bindEvents() {
+  document.getElementById("custody-mode").addEventListener("change", () => {
+    syncWalletLinkedInputs(false);
+  });
+  document
+    .getElementById("verification-fallback-enabled")
+    .addEventListener("change", syncVerificationControls);
+
   el.connectWalletBtn.addEventListener("click", async () => {
     el.walletError.textContent = "";
     try {
@@ -169,6 +178,7 @@ async function connectWalletAndPrivy() {
   state.chainId = String(chainId || "");
   el.walletAddress.value = state.walletAddress;
   el.walletChainId.value = state.chainId;
+  syncWalletLinkedInputs(true);
 
   if (state.bootstrap && state.bootstrap.require_privy) {
     setPrivyStatus("Authenticating with Privy SIWE...");
@@ -303,6 +313,20 @@ function readConfig() {
   const enableMemory = document.getElementById("enable-memory").checked;
   const gatewayAuthKey = getValue("gateway-auth-key");
   const eigencloudAuthKey = optionalValue("eigencloud-auth-key");
+  const verificationBackend = getValue("verification-backend");
+  const verificationEigencloudEndpoint = optionalValue("verification-eigencloud-endpoint");
+  const verificationEigencloudAuthScheme = getValue("verification-eigencloud-auth-scheme");
+  const verificationEigencloudTimeoutMs = readInteger(
+    "verification-eigencloud-timeout-ms",
+    1,
+    120000
+  );
+  const verificationFallbackEnabled = document.getElementById("verification-fallback-enabled").checked;
+  const verificationFallbackSigningKeyId = optionalValue("verification-fallback-signing-key-id");
+  const verificationFallbackChainPath = optionalValue("verification-fallback-chain-path");
+  const verificationFallbackRequireSignedReceipts = document.getElementById(
+    "verification-fallback-require-signed"
+  ).checked;
   const acceptTerms = document.getElementById("accept-terms").checked;
 
   if (!profileName) throw new Error("Profile name is required.");
@@ -322,11 +346,39 @@ function readConfig() {
   if ((custodyMode === "operator_wallet" || custodyMode === "dual_mode") && !operatorWalletAddress) {
     throw new Error("Operator wallet address is required for operator_wallet/dual_mode.");
   }
-  if ((custodyMode === "user_wallet" || custodyMode === "dual_mode") && !userWalletAddress) {
+  const connectedWallet = normalizeOptionalWallet(state.walletAddress);
+  if ((custodyMode === "user_wallet" || custodyMode === "dual_mode") && !connectedWallet) {
+    throw new Error("Connected wallet address is required for user_wallet/dual_mode.");
+  }
+  const effectiveUserWalletAddress = userWalletAddress || connectedWallet;
+  if ((custodyMode === "user_wallet" || custodyMode === "dual_mode") && !effectiveUserWalletAddress) {
     throw new Error("User wallet address is required for user_wallet/dual_mode.");
+  }
+  if ((custodyMode === "user_wallet" || custodyMode === "dual_mode") && effectiveUserWalletAddress !== connectedWallet) {
+    throw new Error("User wallet address must match the connected wallet.");
   }
   if (gatewayAuthKey.length < 16 || gatewayAuthKey.length > 128 || /\s/.test(gatewayAuthKey)) {
     throw new Error("Gateway auth key must be 16-128 chars with no whitespace.");
+  }
+  if (verificationBackend !== "eigencloud_primary" && verificationBackend !== "fallback_only") {
+    throw new Error("Invalid verification backend.");
+  }
+  if (
+    verificationEigencloudAuthScheme !== "bearer" &&
+    verificationEigencloudAuthScheme !== "api_key"
+  ) {
+    throw new Error("Invalid verification auth scheme.");
+  }
+  if (verificationBackend === "fallback_only" && !verificationFallbackEnabled) {
+    throw new Error(
+      "Fallback must be enabled when verification backend is fallback_only."
+    );
+  }
+  if (
+    verificationFallbackChainPath &&
+    /[\r\n]/.test(verificationFallbackChainPath)
+  ) {
+    throw new Error("Fallback chain path must not include newlines.");
   }
 
   return {
@@ -348,7 +400,7 @@ function readConfig() {
     symbol_denylist: symbolDenylist,
     custody_mode: custodyMode,
     operator_wallet_address: operatorWalletAddress,
-    user_wallet_address: userWalletAddress,
+    user_wallet_address: effectiveUserWalletAddress,
     vault_address: vaultAddress,
     information_sharing_scope: informationSharingScope,
     kill_switch_enabled: killSwitchEnabled,
@@ -356,6 +408,15 @@ function readConfig() {
     enable_memory: enableMemory,
     gateway_auth_key: gatewayAuthKey,
     eigencloud_auth_key: eigencloudAuthKey,
+    verification_backend: verificationBackend,
+    verification_eigencloud_endpoint: verificationEigencloudEndpoint,
+    verification_eigencloud_auth_scheme: verificationEigencloudAuthScheme,
+    verification_eigencloud_timeout_ms: verificationEigencloudTimeoutMs,
+    verification_fallback_enabled: verificationFallbackEnabled,
+    verification_fallback_signing_key_id: verificationFallbackSigningKeyId,
+    verification_fallback_chain_path: verificationFallbackChainPath,
+    verification_fallback_require_signed_receipts:
+      verificationFallbackRequireSignedReceipts,
     accept_terms: acceptTerms,
   };
 }
@@ -402,6 +463,40 @@ function normalizeOptionalWallet(value) {
     throw new Error("Wallet addresses must be 0x-prefixed 40-hex values.");
   }
   return lower;
+}
+
+function syncWalletLinkedInputs(forceUpdate) {
+  const custodyMode = String(document.getElementById("custody-mode").value || "").trim();
+  const userWalletInput = document.getElementById("user-wallet-address");
+  const connectedWallet = normalizeOptionalWallet(state.walletAddress);
+  const requiresUserWallet = custodyMode === "user_wallet" || custodyMode === "dual_mode";
+
+  if (requiresUserWallet && connectedWallet) {
+    const current = normalizeOptionalWallet(userWalletInput.value);
+    if (forceUpdate || !current) {
+      userWalletInput.value = connectedWallet;
+    }
+  }
+
+  if (requiresUserWallet) {
+    userWalletInput.setAttribute("readonly", "readonly");
+  } else {
+    userWalletInput.removeAttribute("readonly");
+  }
+}
+
+function syncVerificationControls() {
+  const fallbackEnabled = document.getElementById("verification-fallback-enabled").checked;
+  const fallbackKey = document.getElementById("verification-fallback-signing-key-id");
+  const fallbackPath = document.getElementById("verification-fallback-chain-path");
+  const fallbackSigned = document.getElementById("verification-fallback-require-signed");
+
+  fallbackKey.disabled = !fallbackEnabled;
+  fallbackPath.disabled = !fallbackEnabled;
+  fallbackSigned.disabled = !fallbackEnabled;
+  if (!fallbackEnabled) {
+    fallbackSigned.checked = false;
+  }
 }
 
 function showLoadingPanel() {

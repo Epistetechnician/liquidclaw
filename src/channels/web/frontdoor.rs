@@ -206,6 +206,7 @@ impl FrontdoorService {
             return Err("signature must be a 65-byte hex string (0x-prefixed)".to_string());
         }
         validate_user_config(&req.config)?;
+        validate_wallet_association(&req.config, &wallet)?;
 
         let session_id = Uuid::parse_str(req.session_id.trim())
             .map_err(|_| "session_id must be a valid UUID".to_string())?;
@@ -559,6 +560,55 @@ async fn execute_provision_command(
         ),
         ("{gateway_auth_key}", config.gateway_auth_key.clone()),
         ("{eigencloud_auth_key}", eigencloud_auth_key),
+        (
+            "{verification_backend}",
+            config.verification_backend.clone(),
+        ),
+        (
+            "{verification_eigencloud_endpoint}",
+            config
+                .verification_eigencloud_endpoint
+                .clone()
+                .unwrap_or_default(),
+        ),
+        (
+            "{verification_eigencloud_auth_scheme}",
+            config.verification_eigencloud_auth_scheme.clone(),
+        ),
+        (
+            "{verification_eigencloud_timeout_ms}",
+            config.verification_eigencloud_timeout_ms.to_string(),
+        ),
+        (
+            "{verification_fallback_enabled}",
+            if config.verification_fallback_enabled {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            },
+        ),
+        (
+            "{verification_fallback_signing_key_id}",
+            config
+                .verification_fallback_signing_key_id
+                .clone()
+                .unwrap_or_default(),
+        ),
+        (
+            "{verification_fallback_chain_path}",
+            config
+                .verification_fallback_chain_path
+                .clone()
+                .unwrap_or_default(),
+        ),
+        (
+            "{verification_fallback_require_signed_receipts}",
+            if config.verification_fallback_require_signed_receipts {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            },
+        ),
         ("{verify_app_base_url}", verify_app_base_url),
         ("{config_json}", config_json.clone()),
         ("{config_b64}", config_b64),
@@ -805,9 +855,75 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
     {
         return Err("eigencloud_auth_key, when set, must be at least 8 chars".to_string());
     }
+    let verification_backend = config.verification_backend.trim().to_ascii_lowercase();
+    if verification_backend != "eigencloud_primary" && verification_backend != "fallback_only" {
+        return Err("verification_backend must be eigencloud_primary or fallback_only".to_string());
+    }
+    if let Some(endpoint) = config.verification_eigencloud_endpoint.as_deref() {
+        validate_optional_url(
+            endpoint,
+            &["http", "https"],
+            "verification_eigencloud_endpoint",
+        )?;
+    }
+    let verification_auth_scheme = config
+        .verification_eigencloud_auth_scheme
+        .trim()
+        .to_ascii_lowercase();
+    if verification_auth_scheme != "bearer" && verification_auth_scheme != "api_key" {
+        return Err("verification_eigencloud_auth_scheme must be bearer or api_key".to_string());
+    }
+    if config.verification_eigencloud_timeout_ms == 0
+        || config.verification_eigencloud_timeout_ms > 120_000
+    {
+        return Err("verification_eigencloud_timeout_ms must be between 1 and 120000".to_string());
+    }
+    if verification_backend == "fallback_only" && !config.verification_fallback_enabled {
+        return Err(
+            "verification_fallback_enabled must be true when verification_backend=fallback_only"
+                .to_string(),
+        );
+    }
+    if let Some(value) = config.verification_fallback_signing_key_id.as_deref()
+        && value.len() > 128
+    {
+        return Err("verification_fallback_signing_key_id must be <= 128 chars".to_string());
+    }
+    if let Some(value) = config.verification_fallback_chain_path.as_deref() {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(
+                "verification_fallback_chain_path must be omitted or non-empty".to_string(),
+            );
+        }
+        if trimmed.contains(['\n', '\r']) {
+            return Err("verification_fallback_chain_path must not include newlines".to_string());
+        }
+    }
 
     if !config.accept_terms {
         return Err("accept_terms must be true".to_string());
+    }
+    Ok(())
+}
+
+fn validate_wallet_association(
+    config: &FrontdoorUserConfig,
+    connected_wallet: &str,
+) -> Result<(), String> {
+    let connected = normalize_wallet_address(connected_wallet)
+        .ok_or_else(|| "connected wallet is not a valid EVM address".to_string())?;
+    let custody_mode = config.custody_mode.trim().to_ascii_lowercase();
+    if custody_mode != "user_wallet" && custody_mode != "dual_mode" {
+        return Ok(());
+    }
+    let configured =
+        normalize_optional_wallet(config.user_wallet_address.as_deref(), "user_wallet_address")?;
+    if configured.as_deref() != Some(connected.as_str()) {
+        return Err(
+            "user_wallet_address must match the connected wallet for user_wallet/dual_mode"
+                .to_string(),
+        );
     }
     Ok(())
 }

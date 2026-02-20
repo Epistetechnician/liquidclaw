@@ -74,11 +74,14 @@ process.stdin.on("end", () => {
 });
 ')"
 
-settings_payload="$(printf '%s' "$config_json" | node -e '
+owner_wallet="$(printf '%s' "$wallet" | tr '[:upper:]' '[:lower:]')"
+
+settings_payload="$(FRONTDOOR_OWNER_WALLET="$owner_wallet" printf '%s' "$config_json" | node -e '
 let data = "";
 process.stdin.on("data", (d) => data += d);
 process.stdin.on("end", () => {
   const cfg = JSON.parse(data || "{}");
+  const ownerWallet = String(process.env.FRONTDOOR_OWNER_WALLET || "").toLowerCase();
   const settings = {};
   const set = (k, v) => {
     if (v === undefined || v === null) return;
@@ -95,7 +98,7 @@ process.stdin.on("end", () => {
 
   set("wallet_vault_policy.custody_mode", cfg.custody_mode);
   set("wallet_vault_policy.operator_wallet_address", cfg.operator_wallet_address);
-  set("wallet_vault_policy.user_wallet_address", cfg.user_wallet_address);
+  set("wallet_vault_policy.user_wallet_address", cfg.user_wallet_address || ownerWallet);
   set("wallet_vault_policy.vault_address", cfg.vault_address);
   set("wallet_vault_policy.max_position_size_usd", cfg.max_position_size_usd);
   set("wallet_vault_policy.leverage_cap", cfg.leverage_cap);
@@ -109,6 +112,15 @@ process.stdin.on("end", () => {
   set("copytrading.symbol_denylist", cfg.symbol_denylist);
   set("copytrading.max_slippage_bps", cfg.max_slippage_bps);
   set("copytrading.information_sharing_scope", cfg.information_sharing_scope);
+  set("verification_backend.backend", cfg.verification_backend);
+  set("verification_backend.eigencloud_endpoint", cfg.verification_eigencloud_endpoint);
+  set("verification_backend.eigencloud_auth_scheme", cfg.verification_eigencloud_auth_scheme);
+  set("verification_backend.eigencloud_auth_token", cfg.eigencloud_auth_key);
+  set("verification_backend.eigencloud_timeout_ms", cfg.verification_eigencloud_timeout_ms);
+  set("verification_backend.fallback_enabled", cfg.verification_fallback_enabled);
+  set("verification_backend.fallback_signing_key_id", cfg.verification_fallback_signing_key_id);
+  set("verification_backend.fallback_chain_path", cfg.verification_fallback_chain_path);
+  set("verification_backend.fallback_require_signed_receipts", cfg.verification_fallback_require_signed_receipts);
 
   process.stdout.write(JSON.stringify({ settings }));
 });
@@ -138,11 +150,12 @@ if [[ -n "${ECLOUD_FRONTDOOR_ENV_FILE:-}" ]]; then
   cp "${ECLOUD_FRONTDOOR_ENV_FILE}" "$effective_env_file"
 fi
 
-printf '%s' "$config_json" | node -e '
+FRONTDOOR_OWNER_WALLET="$owner_wallet" printf '%s' "$config_json" | node -e '
 let data = "";
 process.stdin.on("data", (d) => data += d);
 process.stdin.on("end", () => {
   const cfg = JSON.parse(data || "{}");
+  const ownerWallet = String(process.env.FRONTDOOR_OWNER_WALLET || "").toLowerCase();
   const out = (k, v) => {
     if (v === undefined || v === null) return;
     const s = String(v).trim();
@@ -167,12 +180,21 @@ process.stdin.on("end", () => {
   outInt("HYPERLIQUID_RETRY_BACKOFF_MS", cfg.retry_backoff_ms);
   out("HYPERLIQUID_CUSTODY_MODE", cfg.custody_mode);
   out("HYPERLIQUID_OPERATOR_WALLET_ADDRESS", cfg.operator_wallet_address);
-  out("HYPERLIQUID_USER_WALLET_ADDRESS", cfg.user_wallet_address);
+  out("HYPERLIQUID_USER_WALLET_ADDRESS", cfg.user_wallet_address || ownerWallet);
   out("HYPERLIQUID_VAULT_ADDRESS", cfg.vault_address);
   outInt("HYPERLIQUID_MAX_POSITION_SIZE_USD", cfg.max_position_size_usd);
   outInt("HYPERLIQUID_LEVERAGE_CAP", cfg.leverage_cap);
   out("HYPERLIQUID_KILL_SWITCH_ENABLED", cfg.kill_switch_enabled === false ? "false" : "true");
   out("HYPERLIQUID_KILL_SWITCH_BEHAVIOR", cfg.kill_switch_behavior);
+  out("VERIFICATION_BACKEND", cfg.verification_backend);
+  out("EIGENCLOUD_ENDPOINT", cfg.verification_eigencloud_endpoint);
+  out("EIGENCLOUD_AUTH_SCHEME", cfg.verification_eigencloud_auth_scheme);
+  out("EIGENCLOUD_AUTH_TOKEN", cfg.eigencloud_auth_key);
+  outInt("EIGENCLOUD_TIMEOUT_MS", cfg.verification_eigencloud_timeout_ms);
+  out("VERIFICATION_FALLBACK_ENABLED", cfg.verification_fallback_enabled === false ? "false" : "true");
+  out("VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS", cfg.verification_fallback_require_signed_receipts === false ? "false" : "true");
+  out("VERIFICATION_FALLBACK_SIGNING_KEY_ID", cfg.verification_fallback_signing_key_id);
+  out("VERIFICATION_FALLBACK_CHAIN_PATH", cfg.verification_fallback_chain_path);
 });
 ' >> "$effective_env_file"
 
