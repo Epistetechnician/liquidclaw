@@ -686,13 +686,20 @@ function handleSessionStatus(session) {
   }
 
   if (session.status === "ready" && (session.instance_url || session.verify_url)) {
-    const destination = session.instance_url || session.verify_url;
+    const destination = sanitizeRedirectUrl(session.instance_url || session.verify_url);
+    if (!destination) {
+      el.loadingTitle.textContent = "Provisioning returned an invalid URL";
+      el.loadingCopy.textContent = "Refusing redirect because destination is not http/https.";
+      el.loadingError.textContent = "Invalid destination URL from provisioning backend.";
+      return;
+    }
     advanceLoading("Enclave ready. Redirecting...", 100);
     el.loadingTitle.textContent = "Your enclaved interface is live";
     el.loadingCopy.textContent = "Launching your dedicated LiquidClaw instance now.";
     el.openInstanceLink.href = destination;
-    if (session.verify_url) {
-      el.openVerifyLink.href = session.verify_url;
+    const safeVerifyUrl = sanitizeRedirectUrl(session.verify_url);
+    if (safeVerifyUrl) {
+      el.openVerifyLink.href = safeVerifyUrl;
       el.openVerifyLink.classList.remove("hidden");
     }
     el.readyActions.classList.remove("hidden");
@@ -852,6 +859,19 @@ function escapeHtml(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function sanitizeRedirectUrl(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(String(value), window.location.origin);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    return url.toString();
+  } catch (_) {
+    return null;
+  }
 }
 
 main();

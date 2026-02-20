@@ -129,6 +129,12 @@ flowchart TB
 - Added `liquidclaw bootstrap-eigencloud` command to generate/update `.env.ecloud` with validated verification and gateway defaults.
 - Added native binary resolution strategy for npm users (cached binary, PATH, release download, cargo fallback).
 
+## Frontdoor security and launch updates (2026-02-20)
+
+- Frontdoor verify now enforces cryptographic wallet ownership by recovering signer address from the EIP-191 challenge signature before provisioning.
+- Provision command placeholder rendering now uses environment-variable binding instead of raw shell string interpolation to reduce command-injection exposure.
+- Frontdoor provision script now emits gateway token via URL fragment (`#token=...`) and gateway web UI auto-auth accepts fragment tokens, reducing token leakage in request URLs/referrers.
+
 ## Onboarding reliability updates (2026-02-20)
 
 - Step 1 (PostgreSQL) now offers local Docker bootstrap when no reachable database is available, including readiness wait and automatic default local URL wiring.

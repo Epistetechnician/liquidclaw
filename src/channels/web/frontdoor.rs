@@ -107,11 +107,10 @@ pub struct FrontdoorService {
 
 impl FrontdoorService {
     pub fn new(config: FrontdoorConfig) -> Arc<Self> {
-        let store_path = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".liquidclaw")
-            .join("frontdoor")
-            .join("wallet_sessions.json");
+        Self::new_with_store_path(config, default_wallet_store_path())
+    }
+
+    fn new_with_store_path(config: FrontdoorConfig, store_path: PathBuf) -> Arc<Self> {
         let wallets = load_wallet_store(&store_path).unwrap_or_default().wallets;
         Arc::new(Self {
             config,
@@ -121,6 +120,11 @@ impl FrontdoorService {
             }),
             store_path,
         })
+    }
+
+    #[cfg(test)]
+    fn new_for_tests(config: FrontdoorConfig, store_path: PathBuf) -> Arc<Self> {
+        Self::new_with_store_path(config, store_path)
     }
 
     pub fn bootstrap(&self) -> FrontdoorBootstrapResponse {
@@ -420,6 +424,14 @@ impl FrontdoorService {
     }
 }
 
+fn default_wallet_store_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".liquidclaw")
+        .join("frontdoor")
+        .join("wallet_sessions.json")
+}
+
 #[derive(Debug, Clone)]
 struct ProvisioningResult {
     instance_url: String,
@@ -532,43 +544,85 @@ async fn execute_provision_command(
     let eigencloud_auth_key = config.eigencloud_auth_key.clone().unwrap_or_default();
     let verify_app_base_url = verify_base_url.unwrap_or("").to_string();
 
-    let mut cmd = template.to_string();
     let replacements = [
-        ("{session_id}", session_id.to_string()),
-        ("{wallet_address}", wallet.to_string()),
-        ("{privy_user_id}", privy_user_id.unwrap_or("").to_string()),
+        (
+            "{session_id}",
+            "LIQUIDCLAW_FRONTDOOR_SESSION_ID",
+            session_id.to_string(),
+        ),
+        (
+            "{wallet_address}",
+            "LIQUIDCLAW_FRONTDOOR_WALLET_ADDRESS",
+            wallet.to_string(),
+        ),
+        (
+            "{privy_user_id}",
+            "LIQUIDCLAW_FRONTDOOR_PRIVY_USER_ID",
+            privy_user_id.unwrap_or("").to_string(),
+        ),
         (
             "{privy_identity_token}",
+            "LIQUIDCLAW_FRONTDOOR_PRIVY_IDENTITY_TOKEN",
             privy_identity_token.unwrap_or("").to_string(),
         ),
         (
             "{privy_access_token}",
+            "LIQUIDCLAW_FRONTDOOR_PRIVY_ACCESS_TOKEN",
             privy_access_token.unwrap_or("").to_string(),
         ),
-        ("{chain_id}", chain_id.to_string()),
-        ("{version}", version.to_string()),
-        ("{profile_name}", config.profile_name.clone()),
-        ("{custody_mode}", config.custody_mode.clone()),
+        (
+            "{chain_id}",
+            "LIQUIDCLAW_FRONTDOOR_CHAIN_ID",
+            chain_id.to_string(),
+        ),
+        (
+            "{version}",
+            "LIQUIDCLAW_FRONTDOOR_VERSION",
+            version.to_string(),
+        ),
+        (
+            "{profile_name}",
+            "LIQUIDCLAW_FRONTDOOR_PROFILE_NAME",
+            config.profile_name.clone(),
+        ),
+        (
+            "{custody_mode}",
+            "LIQUIDCLAW_FRONTDOOR_CUSTODY_MODE",
+            config.custody_mode.clone(),
+        ),
         (
             "{operator_wallet_address}",
+            "LIQUIDCLAW_FRONTDOOR_OPERATOR_WALLET_ADDRESS",
             config.operator_wallet_address.clone().unwrap_or_default(),
         ),
         (
             "{user_wallet_address}",
+            "LIQUIDCLAW_FRONTDOOR_USER_WALLET_ADDRESS",
             config.user_wallet_address.clone().unwrap_or_default(),
         ),
         (
             "{vault_address}",
+            "LIQUIDCLAW_FRONTDOOR_VAULT_ADDRESS",
             config.vault_address.clone().unwrap_or_default(),
         ),
-        ("{gateway_auth_key}", config.gateway_auth_key.clone()),
-        ("{eigencloud_auth_key}", eigencloud_auth_key),
+        (
+            "{gateway_auth_key}",
+            "LIQUIDCLAW_FRONTDOOR_GATEWAY_AUTH_KEY",
+            config.gateway_auth_key.clone(),
+        ),
+        (
+            "{eigencloud_auth_key}",
+            "LIQUIDCLAW_FRONTDOOR_EIGENCLOUD_AUTH_KEY",
+            eigencloud_auth_key,
+        ),
         (
             "{verification_backend}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_BACKEND",
             config.verification_backend.clone(),
         ),
         (
             "{verification_eigencloud_endpoint}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_EIGENCLOUD_ENDPOINT",
             config
                 .verification_eigencloud_endpoint
                 .clone()
@@ -576,14 +630,17 @@ async fn execute_provision_command(
         ),
         (
             "{verification_eigencloud_auth_scheme}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_EIGENCLOUD_AUTH_SCHEME",
             config.verification_eigencloud_auth_scheme.clone(),
         ),
         (
             "{verification_eigencloud_timeout_ms}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_EIGENCLOUD_TIMEOUT_MS",
             config.verification_eigencloud_timeout_ms.to_string(),
         ),
         (
             "{verification_fallback_enabled}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_ENABLED",
             if config.verification_fallback_enabled {
                 "true".to_string()
             } else {
@@ -592,6 +649,7 @@ async fn execute_provision_command(
         ),
         (
             "{verification_fallback_signing_key_id}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_SIGNING_KEY_ID",
             config
                 .verification_fallback_signing_key_id
                 .clone()
@@ -599,6 +657,7 @@ async fn execute_provision_command(
         ),
         (
             "{verification_fallback_chain_path}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_CHAIN_PATH",
             config
                 .verification_fallback_chain_path
                 .clone()
@@ -606,23 +665,42 @@ async fn execute_provision_command(
         ),
         (
             "{verification_fallback_require_signed_receipts}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS",
             if config.verification_fallback_require_signed_receipts {
                 "true".to_string()
             } else {
                 "false".to_string()
             },
         ),
-        ("{verify_app_base_url}", verify_app_base_url),
-        ("{config_json}", config_json.clone()),
-        ("{config_b64}", config_b64),
+        (
+            "{verify_app_base_url}",
+            "LIQUIDCLAW_FRONTDOOR_VERIFY_APP_BASE_URL",
+            verify_app_base_url,
+        ),
+        (
+            "{config_json}",
+            "LIQUIDCLAW_FRONTDOOR_CONFIG_JSON",
+            config_json.clone(),
+        ),
+        (
+            "{config_b64}",
+            "LIQUIDCLAW_FRONTDOOR_CONFIG_B64",
+            config_b64,
+        ),
     ];
-    for (key, val) in replacements {
-        cmd = cmd.replace(key, &val);
+
+    let mut cmd = template.to_string();
+    for (placeholder, env_key, _) in &replacements {
+        cmd = cmd.replace(placeholder, &format!("${{{env_key}}}"));
     }
 
-    let output = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(cmd)
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(cmd);
+    for (_, env_key, value) in &replacements {
+        command.env(env_key, value);
+    }
+
+    let output = command
         .output()
         .await
         .map_err(|e| format!("failed to execute provision command: {e}"))?;
@@ -1097,6 +1175,14 @@ fn normalize_symbols(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    use k256::ecdsa::SigningKey;
+    use tempfile::tempdir;
+
+    use crate::channels::web::types::{
+        FrontdoorChallengeRequest, FrontdoorUserConfig, FrontdoorVerifyRequest,
+    };
 
     #[test]
     fn wallet_normalization_and_validation() {
@@ -1137,6 +1223,99 @@ mod tests {
     }
 
     #[test]
+    fn frontdoor_flow_reaches_ready_state_after_valid_signature() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async {
+            let tmp = tempdir().expect("tempdir");
+            let store_path = tmp.path().join("wallet_sessions.json");
+            let service = FrontdoorService::new_for_tests(
+                FrontdoorConfig {
+                    require_privy: false,
+                    privy_app_id: None,
+                    privy_client_id: None,
+                    provision_command: None,
+                    default_instance_url: Some(
+                        "https://session.example/gateway?token=demo".to_string(),
+                    ),
+                    verify_app_base_url: Some(
+                        "https://verify-sepolia.eigencloud.xyz/app".to_string(),
+                    ),
+                    session_ttl_secs: 900,
+                    poll_interval_ms: 100,
+                },
+                store_path,
+            );
+
+            let private_key = decode_hex_prefixed(
+                "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+            )
+            .expect("private key");
+            let signing_key = SigningKey::from_slice(&private_key).expect("signing key");
+            let wallet =
+                ethereum_address_from_verifying_key(signing_key.verifying_key()).expect("wallet");
+
+            let challenge = service
+                .create_challenge(FrontdoorChallengeRequest {
+                    wallet_address: wallet.clone(),
+                    privy_user_id: None,
+                    chain_id: Some(1),
+                })
+                .await
+                .expect("challenge");
+            let session_uuid = Uuid::parse_str(&challenge.session_id).expect("session uuid");
+
+            let prehash = eip191_personal_sign_hash(&challenge.message);
+            let (sig, recid) = signing_key
+                .sign_prehash_recoverable(&prehash)
+                .expect("sign challenge");
+            let mut sig_bytes = sig.to_bytes().to_vec();
+            sig_bytes.push(recid.to_byte() + 27);
+            let signature = format!("0x{}", encode_hex_lower(&sig_bytes));
+
+            service
+                .clone()
+                .verify_and_start(FrontdoorVerifyRequest {
+                    session_id: challenge.session_id.clone(),
+                    wallet_address: wallet.clone(),
+                    privy_user_id: None,
+                    privy_identity_token: None,
+                    privy_access_token: None,
+                    message: challenge.message.clone(),
+                    signature,
+                    config: sample_user_config(&wallet),
+                })
+                .await
+                .expect("verify and start");
+
+            let mut ready = None;
+            for _ in 0..40 {
+                let session = service
+                    .get_session(session_uuid)
+                    .await
+                    .expect("session should exist");
+                if session.status == "ready" {
+                    ready = Some(session);
+                    break;
+                }
+                assert_ne!(session.status, "failed", "session failed unexpectedly");
+                assert_ne!(session.status, "expired", "session expired unexpectedly");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+
+            let ready = ready.expect("session should become ready");
+            assert_eq!(
+                ready.instance_url.as_deref(),
+                Some("https://session.example/gateway?token=demo")
+            );
+            assert_eq!(ready.wallet_address, wallet);
+            assert_eq!(ready.profile_name.as_deref(), Some("demo_profile"));
+        });
+    }
+
+    #[test]
     fn extract_provision_result_from_command_output() {
         let json =
             r#"{"instance_url":"https://session.example/gateway?token=abc","app_id":"0xabc"}"#;
@@ -1157,5 +1336,45 @@ mod tests {
         let result = execute_provision_output(plain, None).expect("plain url");
         assert_eq!(result.instance_url, "https://foo.example/path");
         assert!(result.verify_url.is_none());
+    }
+
+    fn sample_user_config(wallet: &str) -> FrontdoorUserConfig {
+        FrontdoorUserConfig {
+            profile_name: "demo_profile".to_string(),
+            hyperliquid_network: "testnet".to_string(),
+            paper_live_policy: "paper_only".to_string(),
+            hyperliquid_api_base_url: None,
+            hyperliquid_ws_url: None,
+            request_timeout_ms: 10_000,
+            max_retries: 3,
+            retry_backoff_ms: 500,
+            max_position_size_usd: 1_000,
+            leverage_cap: 2,
+            max_allocation_usd: 1_000,
+            per_trade_notional_cap_usd: 100,
+            max_leverage: 2,
+            max_slippage_bps: 50,
+            symbol_allowlist: vec!["BTC".to_string(), "ETH".to_string()],
+            symbol_denylist: vec![],
+            custody_mode: "user_wallet".to_string(),
+            operator_wallet_address: None,
+            user_wallet_address: Some(wallet.to_string()),
+            vault_address: None,
+            information_sharing_scope: "signals_only".to_string(),
+            kill_switch_enabled: true,
+            kill_switch_behavior: "pause_agent".to_string(),
+            enable_memory: true,
+            gateway_auth_key: "supersecuregatewaykey01".to_string(),
+            eigencloud_auth_key: None,
+            verification_backend: "eigencloud_primary".to_string(),
+            verification_eigencloud_endpoint: None,
+            verification_eigencloud_auth_scheme: "bearer".to_string(),
+            verification_eigencloud_timeout_ms: 5_000,
+            verification_fallback_enabled: true,
+            verification_fallback_signing_key_id: None,
+            verification_fallback_chain_path: None,
+            verification_fallback_require_signed_receipts: true,
+            accept_terms: true,
+        }
     }
 }
