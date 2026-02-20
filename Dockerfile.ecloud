@@ -26,9 +26,11 @@ WORKDIR /app
 
 COPY --from=builder /app/target/release/liquidclaw /usr/local/bin/liquidclaw
 COPY --from=builder /app/migrations /app/migrations
+COPY scripts /app/scripts
 
 # Root user is required by EigenCompute TEE runtime constraints.
 RUN mkdir -p /root/.liquidclaw /app/.liquidclaw
+RUN chmod +x /app/scripts/*.sh || true
 
 ENV RUST_LOG=liquidclaw=info
 ENV GATEWAY_HOST=0.0.0.0

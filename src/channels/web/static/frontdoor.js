@@ -1,0 +1,537 @@
+const PRIVY_SDK_URL = "https://esm.sh/@privy-io/js-sdk-core@0.55.0";
+
+const state = {
+  bootstrap: null,
+  walletAddress: "",
+  chainId: "",
+  sessionId: "",
+  challengeMessage: "",
+  pollTimer: null,
+  progress: 6,
+  privyUserId: "",
+  privyIdentityToken: "",
+  privyAccessToken: "",
+  privyClient: null,
+  ethereumProvider: null,
+};
+
+const el = {
+  bootstrapStatus: document.getElementById("bootstrap-status"),
+  walletAddress: document.getElementById("wallet-address"),
+  walletChainId: document.getElementById("wallet-chain-id"),
+  privyUserId: document.getElementById("privy-user-id"),
+  privyAuthStatus: document.getElementById("privy-auth-status"),
+  connectWalletBtn: document.getElementById("connect-wallet-btn"),
+  walletError: document.getElementById("wallet-error"),
+  configForm: document.getElementById("config-form"),
+  launchSessionBtn: document.getElementById("launch-session-btn"),
+  configError: document.getElementById("config-error"),
+  loadingPanel: document.getElementById("loading-panel"),
+  loadingTitle: document.getElementById("loading-title"),
+  loadingCopy: document.getElementById("loading-copy"),
+  loadingError: document.getElementById("loading-error"),
+  sessionKv: document.getElementById("session-kv"),
+  readyActions: document.getElementById("ready-actions"),
+  openInstanceLink: document.getElementById("open-instance-link"),
+  openVerifyLink: document.getElementById("open-verify-link"),
+  loaderProgressFill: document.getElementById("loader-progress-fill"),
+};
+
+async function main() {
+  bindEvents();
+  try {
+    const bootstrap = await fetchJson("/api/frontdoor/bootstrap");
+    state.bootstrap = bootstrap;
+    if (!bootstrap.enabled) {
+      setBootstrapStatus("Frontdoor mode is disabled for this gateway.", "warn");
+      disableLaunch("Frontdoor disabled");
+      return;
+    }
+    if (bootstrap.require_privy && !bootstrap.privy_app_id) {
+      setBootstrapStatus("Privy is required but app id is not configured.", "warn");
+      disableLaunch("Missing GATEWAY_FRONTDOOR_PRIVY_APP_ID");
+      return;
+    }
+    if (bootstrap.require_privy) {
+      el.connectWalletBtn.textContent = "Connect Wallet And Authenticate With Privy";
+    }
+    setBootstrapStatus(
+      "Gateway ready. Complete wallet + Privy auth, then sign launch authorization.",
+      "ok"
+    );
+  } catch (err) {
+    setBootstrapStatus("Failed to load gateway bootstrap.", "warn");
+    disableLaunch("Bootstrap unavailable");
+    el.walletError.textContent = "Bootstrap failed: " + String(err.message || err);
+  }
+}
+
+function bindEvents() {
+  el.connectWalletBtn.addEventListener("click", async () => {
+    el.walletError.textContent = "";
+    try {
+      await connectWalletAndPrivy();
+    } catch (err) {
+      el.walletError.textContent = String(err.message || err);
+      setPrivyStatus("Authentication failed");
+    }
+  });
+
+  el.configForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    el.configError.textContent = "";
+    el.loadingError.textContent = "";
+
+    if (!state.walletAddress) {
+      el.configError.textContent = "Connect wallet first.";
+      return;
+    }
+    if (state.bootstrap && state.bootstrap.require_privy) {
+      if (!state.privyUserId) {
+        el.configError.textContent = "Privy authentication is required.";
+        return;
+      }
+      if (!state.privyIdentityToken && !state.privyAccessToken) {
+        el.configError.textContent = "Privy token unavailable. Re-authenticate.";
+        return;
+      }
+    }
+
+    if (!state.bootstrap || !state.bootstrap.enabled) {
+      el.configError.textContent = "Frontdoor flow is not enabled.";
+      return;
+    }
+
+    try {
+      el.launchSessionBtn.disabled = true;
+      const cfg = readConfig();
+      const challenge = await fetchJson("/api/frontdoor/challenge", {
+        method: "POST",
+        body: {
+          wallet_address: state.walletAddress,
+          privy_user_id: normalizedPrivyId(),
+          chain_id: parseChainId(state.chainId),
+        },
+      });
+
+      state.sessionId = challenge.session_id;
+      state.challengeMessage = challenge.message;
+      showLoadingPanel();
+      advanceLoading("Challenge created. Awaiting wallet signature...", 20);
+
+      const signature = await signMessage(challenge.message, state.walletAddress);
+      advanceLoading("Signature accepted. Starting enclave provisioning...", 38);
+
+      await fetchJson("/api/frontdoor/verify", {
+        method: "POST",
+        body: {
+          session_id: challenge.session_id,
+          wallet_address: state.walletAddress,
+          privy_user_id: normalizedPrivyId(),
+          privy_identity_token: state.privyIdentityToken || null,
+          privy_access_token: state.privyAccessToken || null,
+          message: challenge.message,
+          signature,
+          config: cfg,
+        },
+      });
+
+      renderSessionKv({
+        wallet: state.walletAddress,
+        session: challenge.session_id,
+        version: challenge.version,
+      });
+      startPolling();
+    } catch (err) {
+      el.launchSessionBtn.disabled = false;
+      const message = String(err.message || err);
+      el.loadingError.textContent = message;
+      el.configError.textContent = message;
+      el.loadingTitle.textContent = "Provisioning failed";
+      el.loadingCopy.textContent = "Fix the configuration and retry.";
+    }
+  });
+}
+
+async function connectWalletAndPrivy() {
+  if (!window.ethereum) {
+    throw new Error("No EVM wallet provider detected in this browser.");
+  }
+  state.ethereumProvider = window.ethereum;
+
+  const accounts = await state.ethereumProvider.request({ method: "eth_requestAccounts" });
+  if (!accounts || !accounts[0]) {
+    throw new Error("Wallet provider did not return an account.");
+  }
+
+  const chainId = await state.ethereumProvider.request({ method: "eth_chainId" });
+  state.walletAddress = String(accounts[0]).toLowerCase();
+  state.chainId = String(chainId || "");
+  el.walletAddress.value = state.walletAddress;
+  el.walletChainId.value = state.chainId;
+
+  if (state.bootstrap && state.bootstrap.require_privy) {
+    setPrivyStatus("Authenticating with Privy SIWE...");
+    await authenticateWithPrivySiwe();
+    setPrivyStatus("Authenticated");
+  } else {
+    setPrivyStatus("Privy optional");
+  }
+}
+
+async function authenticateWithPrivySiwe() {
+  const privy = await getPrivyClient();
+  const chainNumber = parseChainId(state.chainId);
+  if (!chainNumber) {
+    throw new Error("Chain ID unavailable for Privy SIWE auth.");
+  }
+
+  const wallet = {
+    address: state.walletAddress,
+    chainId: "eip155:" + String(chainNumber),
+    walletClientType: inferWalletClientType(),
+    connectorType: "injected",
+  };
+
+  let user = null;
+  const existing = await privy.user.get().catch(() => null);
+  if (existing && existing.user) {
+    if (userHasWallet(existing.user, state.walletAddress)) {
+      user = existing.user;
+    } else {
+      const init = await privy.auth.siwe.init(wallet, window.location.host, window.location.origin);
+      const siweSignature = await signMessage(init.message, state.walletAddress);
+      const linked = await privy.auth.siwe.linkWithSiwe(siweSignature, wallet, init.message);
+      user = linked && linked.user ? linked.user : null;
+    }
+  } else {
+    const init = await privy.auth.siwe.init(wallet, window.location.host, window.location.origin);
+    const siweSignature = await signMessage(init.message, state.walletAddress);
+    const login = await privy.auth.siwe.loginWithSiwe(siweSignature, wallet, init.message);
+    user = login && login.user ? login.user : null;
+  }
+
+  if (!user || !user.id) {
+    throw new Error("Privy SIWE authentication did not return a user id.");
+  }
+
+  state.privyUserId = user.id;
+  el.privyUserId.value = user.id;
+  state.privyIdentityToken = (await privy.getIdentityToken().catch(() => null)) || "";
+  state.privyAccessToken = (await privy.getAccessToken().catch(() => null)) || "";
+  if (!state.privyIdentityToken && !state.privyAccessToken) {
+    throw new Error("Privy token retrieval failed. Please retry authentication.");
+  }
+}
+
+async function getPrivyClient() {
+  if (state.privyClient) {
+    return state.privyClient;
+  }
+  if (!state.bootstrap || !state.bootstrap.privy_app_id) {
+    throw new Error("Privy app configuration missing.");
+  }
+
+  const sdk = await import(PRIVY_SDK_URL);
+  const Privy = sdk.default;
+  const LocalStorage = sdk.LocalStorage;
+  const client = new Privy({
+    appId: state.bootstrap.privy_app_id,
+    clientId: state.bootstrap.privy_client_id || undefined,
+    storage: new LocalStorage(),
+  });
+  await client.initialize();
+  state.privyClient = client;
+  return client;
+}
+
+function inferWalletClientType() {
+  const p = state.ethereumProvider;
+  if (p && p.isMetaMask) return "metamask";
+  if (p && p.isCoinbaseWallet) return "coinbase_wallet";
+  if (p && p.isBraveWallet) return "brave_wallet";
+  return "unknown";
+}
+
+function userHasWallet(user, address) {
+  const linked = Array.isArray(user.linked_accounts) ? user.linked_accounts : [];
+  const target = String(address || "").toLowerCase();
+  return linked.some((item) => {
+    if (!item || item.type !== "wallet" || item.chain_type !== "ethereum") return false;
+    return String(item.address || "").toLowerCase() === target;
+  });
+}
+
+async function signMessage(message, walletAddress) {
+  if (!state.ethereumProvider) {
+    throw new Error("Wallet provider unavailable for signing.");
+  }
+  const signature = await state.ethereumProvider.request({
+    method: "personal_sign",
+    params: [message, walletAddress],
+  });
+  if (!signature || typeof signature !== "string") {
+    throw new Error("Wallet signature failed.");
+  }
+  return signature;
+}
+
+function readConfig() {
+  const profileName = getValue("profile-name");
+  const hyperliquidNetwork = getValue("hyperliquid-network");
+  const paperLivePolicy = getValue("paper-live-policy");
+  const hyperliquidApiBaseUrl = optionalValue("hyperliquid-api-base-url");
+  const hyperliquidWsUrl = optionalValue("hyperliquid-ws-url");
+  const requestTimeoutMs = readInteger("request-timeout-ms", 1000, 120000);
+  const maxRetries = readInteger("max-retries", 0, 10);
+  const retryBackoffMs = readInteger("retry-backoff-ms", 0, 30000);
+  const maxPosition = readInteger("max-position-usd", 1, 10000000);
+  const leverageCap = readInteger("leverage-cap", 1, 20);
+  const maxAllocation = readInteger("max-allocation-usd", 1, 10000000);
+  const perTradeCap = readInteger("per-trade-cap-usd", 1, 10000000);
+  const maxSlippage = readInteger("max-slippage-bps", 1, 5000);
+  const symbolAllowlist = parseSymbols(getValue("symbol-allowlist"));
+  const symbolDenylist = parseSymbols(optionalValue("symbol-denylist") || "");
+  const informationSharingScope = getValue("information-sharing-scope");
+  const killSwitchEnabled = document.getElementById("kill-switch-enabled").checked;
+  const killSwitchBehavior = getValue("kill-switch-behavior");
+  const enableMemory = document.getElementById("enable-memory").checked;
+  const gatewayAuthKey = getValue("gateway-auth-key");
+  const eigencloudAuthKey = optionalValue("eigencloud-auth-key");
+  const acceptTerms = document.getElementById("accept-terms").checked;
+
+  if (!profileName) throw new Error("Profile name is required.");
+  if (!acceptTerms) throw new Error("Risk acknowledgement is required.");
+  if (perTradeCap > maxAllocation) {
+    throw new Error("Per-trade cap must be less than or equal to max allocation.");
+  }
+  if (!symbolAllowlist.length) {
+    throw new Error("Symbol allowlist must include at least one market.");
+  }
+  if (gatewayAuthKey.length < 16 || gatewayAuthKey.length > 128 || /\s/.test(gatewayAuthKey)) {
+    throw new Error("Gateway auth key must be 16-128 chars with no whitespace.");
+  }
+
+  return {
+    profile_name: profileName,
+    hyperliquid_network: hyperliquidNetwork,
+    paper_live_policy: paperLivePolicy,
+    hyperliquid_api_base_url: hyperliquidApiBaseUrl,
+    hyperliquid_ws_url: hyperliquidWsUrl,
+    request_timeout_ms: requestTimeoutMs,
+    max_retries: maxRetries,
+    retry_backoff_ms: retryBackoffMs,
+    max_position_size_usd: maxPosition,
+    leverage_cap: leverageCap,
+    max_allocation_usd: maxAllocation,
+    per_trade_notional_cap_usd: perTradeCap,
+    max_slippage_bps: maxSlippage,
+    symbol_allowlist: symbolAllowlist,
+    symbol_denylist: symbolDenylist,
+    information_sharing_scope: informationSharingScope,
+    kill_switch_enabled: killSwitchEnabled,
+    kill_switch_behavior: killSwitchBehavior,
+    enable_memory: enableMemory,
+    gateway_auth_key: gatewayAuthKey,
+    eigencloud_auth_key: eigencloudAuthKey,
+    accept_terms: acceptTerms,
+  };
+}
+
+function getValue(id) {
+  const value = String(document.getElementById(id).value || "").trim();
+  if (!value) {
+    throw new Error(id + " is required.");
+  }
+  return value;
+}
+
+function optionalValue(id) {
+  const value = String(document.getElementById(id).value || "").trim();
+  return value || null;
+}
+
+function readInteger(id, min, max) {
+  const raw = Number(document.getElementById(id).value);
+  if (!Number.isFinite(raw)) {
+    throw new Error(id + " must be a valid number.");
+  }
+  const value = Math.floor(raw);
+  if (value < min || value > max) {
+    throw new Error(id + " must be between " + String(min) + " and " + String(max) + ".");
+  }
+  return value;
+}
+
+function parseSymbols(value) {
+  return String(value || "")
+    .split(",")
+    .map((v) => v.trim().toUpperCase())
+    .filter((v) => v.length > 0);
+}
+
+function showLoadingPanel() {
+  state.progress = 8;
+  el.loaderProgressFill.style.width = "8%";
+  el.loadingPanel.classList.remove("hidden");
+  el.readyActions.classList.add("hidden");
+  el.openInstanceLink.href = "#";
+  el.openVerifyLink.href = "#";
+  el.openVerifyLink.classList.add("hidden");
+}
+
+function startPolling() {
+  stopPolling();
+  const intervalMs = Number(state.bootstrap && state.bootstrap.poll_interval_ms) || 1500;
+  const poll = async () => {
+    try {
+      const session = await fetchJson(
+        "/api/frontdoor/session/" + encodeURIComponent(state.sessionId)
+      );
+      handleSessionStatus(session);
+      if (session.status === "ready" || session.status === "failed" || session.status === "expired") {
+        stopPolling();
+        return;
+      }
+    } catch (err) {
+      el.loadingError.textContent = "Status poll failed: " + String(err.message || err);
+    }
+    state.pollTimer = setTimeout(poll, intervalMs);
+  };
+  poll();
+}
+
+function stopPolling() {
+  if (state.pollTimer) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function handleSessionStatus(session) {
+  renderSessionKv({
+    wallet: session.wallet_address,
+    session: session.session_id,
+    version: session.version,
+    status: session.status,
+    profile: session.profile_name,
+    appId: session.eigen_app_id,
+    verifyUrl: session.verify_url,
+  });
+
+  if (session.status === "provisioning") {
+    advanceLoading(session.detail || "Provisioning in progress...", Math.min(state.progress + 12, 86));
+    return;
+  }
+
+  if (session.status === "ready" && (session.instance_url || session.verify_url)) {
+    const destination = session.instance_url || session.verify_url;
+    advanceLoading("Enclave ready. Redirecting...", 100);
+    el.loadingTitle.textContent = "Your enclaved interface is live";
+    el.loadingCopy.textContent = "Launching your dedicated LiquidClaw instance now.";
+    el.openInstanceLink.href = destination;
+    if (session.verify_url) {
+      el.openVerifyLink.href = session.verify_url;
+      el.openVerifyLink.classList.remove("hidden");
+    }
+    el.readyActions.classList.remove("hidden");
+    setTimeout(() => {
+      window.location.assign(destination);
+    }, 1400);
+    return;
+  }
+
+  const err = session.error || session.detail || "Provisioning failed.";
+  el.loadingTitle.textContent = "Provisioning failed";
+  el.loadingCopy.textContent = "No enclave was launched for this session.";
+  el.loadingError.textContent = err;
+}
+
+function advanceLoading(message, progress) {
+  state.progress = progress;
+  el.loaderProgressFill.style.width = String(progress) + "%";
+  el.loadingTitle.textContent = message;
+}
+
+function renderSessionKv(model) {
+  const rows = [];
+  if (model.wallet) rows.push("<p><strong>Wallet:</strong> " + escapeHtml(model.wallet) + "</p>");
+  if (model.session) rows.push("<p><strong>Session:</strong> " + escapeHtml(model.session) + "</p>");
+  if (model.version) rows.push("<p><strong>Version:</strong> v" + escapeHtml(String(model.version)) + "</p>");
+  if (model.profile) rows.push("<p><strong>Profile:</strong> " + escapeHtml(String(model.profile)) + "</p>");
+  if (model.status) rows.push("<p><strong>Status:</strong> " + escapeHtml(String(model.status)) + "</p>");
+  if (model.appId) rows.push("<p><strong>Eigen App:</strong> " + escapeHtml(String(model.appId)) + "</p>");
+  if (model.verifyUrl) rows.push("<p><strong>Verify:</strong> " + escapeHtml(String(model.verifyUrl)) + "</p>");
+  el.sessionKv.innerHTML = rows.join("");
+}
+
+function setBootstrapStatus(message, tone) {
+  el.bootstrapStatus.textContent = message;
+  el.bootstrapStatus.classList.remove("ok", "warn");
+  if (tone) el.bootstrapStatus.classList.add(tone);
+}
+
+function setPrivyStatus(text) {
+  el.privyAuthStatus.value = text;
+}
+
+function disableLaunch(reason) {
+  el.connectWalletBtn.disabled = true;
+  el.launchSessionBtn.disabled = true;
+  el.configError.textContent = reason;
+}
+
+function normalizedPrivyId() {
+  if (state.privyUserId) return state.privyUserId;
+  const value = String(el.privyUserId.value || "").trim();
+  return value || null;
+}
+
+function parseChainId(value) {
+  const v = String(value || "").trim();
+  if (!v) return null;
+  if (v.startsWith("0x")) {
+    const parsed = parseInt(v, 16);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  const parsed = parseInt(v, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function fetchJson(url, options) {
+  const opts = Object.assign({ method: "GET" }, options || {});
+  opts.headers = Object.assign({}, opts.headers || {});
+  if (opts.body && typeof opts.body === "object") {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  let payload = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch (_) {
+      payload = null;
+    }
+  }
+  if (!res.ok) {
+    const detail =
+      (payload && (payload.error || payload.message || payload.detail)) ||
+      text ||
+      (res.status + " " + res.statusText);
+    throw new Error(detail);
+  }
+  return payload;
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+main();

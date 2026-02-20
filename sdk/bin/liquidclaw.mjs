@@ -35,6 +35,12 @@ Bootstrap options:
   --gateway-port <port>            Gateway port (default: 3000)
   --network <mainnet|testnet>      Hyperliquid runtime network
   --frontdoor-require-privy        Enable Privy requirement in frontdoor
+  --frontdoor-privy-app-id <id>    Privy app id for SIWE-auth frontdoor
+  --frontdoor-privy-client-id <id> Privy client id for SIWE-auth frontdoor
+  --frontdoor-provision-command <cmd>
+                                    Provision command for per-user enclaves
+  --frontdoor-verify-base-url <url>
+                                    Verify app base URL (default: verify-sepolia)
   --dry-run                        Validate and print without writing
   --yes                            Non-interactive mode (requires full flags)
 `);
@@ -197,6 +203,10 @@ async function resolveBootstrapConfig(flags, { interactive }) {
     gatewayPort: flagString(flags, "gateway-port", "3000"),
     network: flagString(flags, "network", "testnet"),
     frontdoorRequirePrivy: flagBool(flags, "frontdoor-require-privy", false),
+    frontdoorPrivyAppId: flagString(flags, "frontdoor-privy-app-id"),
+    frontdoorPrivyClientId: flagString(flags, "frontdoor-privy-client-id"),
+    frontdoorProvisionCommand: flagString(flags, "frontdoor-provision-command"),
+    frontdoorVerifyAppBaseUrl: flagString(flags, "frontdoor-verify-base-url"),
     dryRun: flagBool(flags, "dry-run", false),
   };
 }

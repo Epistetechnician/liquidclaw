@@ -80,6 +80,8 @@ export function buildEigenCloudEntries(config = {}) {
 
   const frontdoorDefault =
     config.frontdoorDefaultInstanceUrl || `/gateway?token=${gatewayAuthToken}`;
+  const frontdoorVerifyAppBaseUrl =
+    config.frontdoorVerifyAppBaseUrl || "https://verify-sepolia.eigencloud.xyz/app";
 
   return {
     DATABASE_BACKEND: "libsql",
@@ -93,7 +95,11 @@ export function buildEigenCloudEntries(config = {}) {
     GATEWAY_FRONTDOOR_REQUIRE_PRIVY: truthy(config.frontdoorRequirePrivy, false)
       ? "true"
       : "false",
+    GATEWAY_FRONTDOOR_PRIVY_APP_ID: String(config.frontdoorPrivyAppId || ""),
+    GATEWAY_FRONTDOOR_PRIVY_CLIENT_ID: String(config.frontdoorPrivyClientId || ""),
     GATEWAY_FRONTDOOR_POLL_INTERVAL_MS: String(config.frontdoorPollIntervalMs || 1500),
+    GATEWAY_FRONTDOOR_VERIFY_APP_BASE_URL: frontdoorVerifyAppBaseUrl,
+    GATEWAY_FRONTDOOR_PROVISION_COMMAND: String(config.frontdoorProvisionCommand || ""),
     GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL: frontdoorDefault,
     VERIFICATION_BACKEND: "eigencloud_primary",
     EIGENCLOUD_ENDPOINT: endpoint,
@@ -127,8 +133,18 @@ export async function bootstrapEigenCloud(config = {}) {
     libsqlPath: config.libsqlPath || existing.LIBSQL_PATH,
     frontdoorRequirePrivy:
       config.frontdoorRequirePrivy ?? existing.GATEWAY_FRONTDOOR_REQUIRE_PRIVY,
+    frontdoorPrivyAppId:
+      config.frontdoorPrivyAppId ?? existing.GATEWAY_FRONTDOOR_PRIVY_APP_ID ?? "",
+    frontdoorPrivyClientId:
+      config.frontdoorPrivyClientId ?? existing.GATEWAY_FRONTDOOR_PRIVY_CLIENT_ID ?? "",
     frontdoorPollIntervalMs:
       config.frontdoorPollIntervalMs || existing.GATEWAY_FRONTDOOR_POLL_INTERVAL_MS || 1500,
+    frontdoorVerifyAppBaseUrl:
+      config.frontdoorVerifyAppBaseUrl ||
+      existing.GATEWAY_FRONTDOOR_VERIFY_APP_BASE_URL ||
+      "https://verify-sepolia.eigencloud.xyz/app",
+    frontdoorProvisionCommand:
+      config.frontdoorProvisionCommand || existing.GATEWAY_FRONTDOOR_PROVISION_COMMAND || "",
     frontdoorDefaultInstanceUrl:
       config.frontdoorDefaultInstanceUrl ||
       existing.GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL,

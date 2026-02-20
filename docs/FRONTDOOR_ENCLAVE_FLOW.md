@@ -20,8 +20,10 @@ Set the gateway env flags:
 GATEWAY_FRONTDOOR_ENABLED=true
 GATEWAY_FRONTDOOR_REQUIRE_PRIVY=true
 GATEWAY_FRONTDOOR_PRIVY_APP_ID=<privy_app_id>
+GATEWAY_FRONTDOOR_PRIVY_CLIENT_ID=<privy_client_id>   # optional
 GATEWAY_FRONTDOOR_SESSION_TTL_SECS=900
 GATEWAY_FRONTDOOR_POLL_INTERVAL_MS=1500
+GATEWAY_FRONTDOOR_VERIFY_APP_BASE_URL=https://verify-sepolia.eigencloud.xyz/app
 ```
 
 Configure one provisioning path:
@@ -33,23 +35,36 @@ Configure one provisioning path:
 
 `GATEWAY_FRONTDOOR_PROVISION_COMMAND` is executed by `/bin/sh -c`.
 
-The command **must print** the created instance URL to stdout (either plain URL line or JSON payload with `instance_url`, `url`, or `gateway_url`).
+The command **must print** provisioning output to stdout:
+
+- Plain URL line is accepted.
+- JSON is preferred to return both gateway URL and Eigen verify URL.
+- Supported JSON keys:
+  - `instance_url` / `url` / `gateway_url`
+  - `verify_url` / `eigen_verify_url` / `eigen_app_url`
+  - `app_id` / `eigen_app_id` (used with `GATEWAY_FRONTDOOR_VERIFY_APP_BASE_URL`)
 
 Template placeholders:
 
 - `{session_id}`
 - `{wallet_address}`
 - `{privy_user_id}`
+- `{privy_identity_token}`
+- `{privy_access_token}`
 - `{chain_id}`
 - `{version}`
 - `{profile_name}`
+- `{gateway_auth_key}`
+- `{eigencloud_auth_key}`
+- `{verify_app_base_url}`
 - `{config_json}`
 - `{config_b64}`
 
 Example:
 
 ```bash
-GATEWAY_FRONTDOOR_PROVISION_COMMAND=/app/scripts/provision-user.sh --wallet '{wallet_address}' --session '{session_id}' --config '{config_b64}'
+ECLOUD_FRONTDOOR_IMAGE_REF=docker.io/your-org/liquidclaw:latest
+GATEWAY_FRONTDOOR_PROVISION_COMMAND=/app/scripts/provision-user-ecloud.sh --wallet '{wallet_address}' --session '{session_id}' --config '{config_b64}'
 ```
 
 ### Static Fallback URL
@@ -93,10 +108,24 @@ Before provisioning, users must supply:
 - `profile_name`
 - `hyperliquid_network`
 - `paper_live_policy`
+- `request_timeout_ms`
+- `max_retries`
+- `retry_backoff_ms`
 - `max_position_size_usd`
 - `leverage_cap`
+- `max_allocation_usd`
+- `per_trade_notional_cap_usd`
+- `max_slippage_bps`
+- `symbol_allowlist`
+- `information_sharing_scope`
+- `kill_switch_behavior`
+- `gateway_auth_key`
 - `accept_terms=true`
 
 Optional:
 
+- `hyperliquid_api_base_url`
+- `hyperliquid_ws_url`
+- `symbol_denylist`
+- `eigencloud_auth_key`
 - `enable_memory`

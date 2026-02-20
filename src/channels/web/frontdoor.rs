@@ -423,7 +423,10 @@ struct ProvisioningResult {
     eigen_app_id: Option<String>,
 }
 
-fn execute_provision_output(stdout: &str, verify_base_url: Option<&str>) -> Option<ProvisioningResult> {
+fn execute_provision_output(
+    stdout: &str,
+    verify_base_url: Option<&str>,
+) -> Option<ProvisioningResult> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return None;
@@ -450,7 +453,8 @@ fn execute_provision_output(stdout: &str, verify_base_url: Option<&str>) -> Opti
         if verify_url.is_none() {
             if let Some(app_id) = eigen_app_id.as_deref() {
                 verify_url = build_verify_app_url(verify_base_url, app_id);
-            } else if let Some(instance) = instance_url.as_deref() && looks_like_verify_url(instance)
+            } else if let Some(instance) = instance_url.as_deref()
+                && looks_like_verify_url(instance)
             {
                 verify_url = Some(instance.to_string());
             }
@@ -533,7 +537,10 @@ async fn execute_provision_command(
             "{privy_identity_token}",
             privy_identity_token.unwrap_or("").to_string(),
         ),
-        ("{privy_access_token}", privy_access_token.unwrap_or("").to_string()),
+        (
+            "{privy_access_token}",
+            privy_access_token.unwrap_or("").to_string(),
+        ),
         ("{chain_id}", chain_id.to_string()),
         ("{version}", version.to_string()),
         ("{profile_name}", config.profile_name.clone()),
@@ -669,7 +676,8 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
             "paper_live_policy must be paper_only, paper_first, or live_allowed".to_string(),
         );
     }
-    if network == "mainnet" && policy == "live_allowed" && config.max_position_size_usd > 1_000_000 {
+    if network == "mainnet" && policy == "live_allowed" && config.max_position_size_usd > 1_000_000
+    {
         return Err(
             "mainnet live_allowed sessions require max_position_size_usd <= 1000000".to_string(),
         );
@@ -826,10 +834,15 @@ mod tests {
 
     #[test]
     fn extract_provision_result_from_command_output() {
-        let json = r#"{"instance_url":"https://session.example/gateway?token=abc","app_id":"0xabc"}"#;
-        let result = execute_provision_output(json, Some("https://verify-sepolia.eigencloud.xyz/app"))
-            .expect("json output");
-        assert_eq!(result.instance_url, "https://session.example/gateway?token=abc");
+        let json =
+            r#"{"instance_url":"https://session.example/gateway?token=abc","app_id":"0xabc"}"#;
+        let result =
+            execute_provision_output(json, Some("https://verify-sepolia.eigencloud.xyz/app"))
+                .expect("json output");
+        assert_eq!(
+            result.instance_url,
+            "https://session.example/gateway?token=abc"
+        );
         assert_eq!(
             result.verify_url.as_deref(),
             Some("https://verify-sepolia.eigencloud.xyz/app/0xabc")
