@@ -121,6 +121,26 @@ pub struct SetupWizard {
 }
 
 impl SetupWizard {
+    /// Return the ordered onboarding step titles for the current setup mode.
+    pub fn onboarding_step_titles(config: &SetupConfig) -> Vec<&'static str> {
+        if config.channels_only {
+            vec!["Channel Configuration"]
+        } else {
+            vec![
+                "Database Connection",
+                "Security",
+                "Inference Provider",
+                "Model Selection",
+                "Embeddings (Semantic Search)",
+                "Channel Configuration",
+                "Background Tasks",
+                "Hyperliquid Runtime Profile",
+                "Wallet and Vault Policy",
+                "Verification Backend",
+            ]
+        }
+    }
+
     /// Create a new setup wizard.
     pub fn new() -> Self {
         Self {
@@ -160,25 +180,26 @@ impl SetupWizard {
     /// Run the setup wizard.
     pub async fn run(&mut self) -> Result<(), SetupError> {
         print_header("LiquidClaw Setup Wizard");
+        let step_titles = Self::onboarding_step_titles(&self.config);
 
         if self.config.channels_only {
             // Channels-only mode: just step 6
-            print_step(1, 1, "Channel Configuration");
+            print_step(1, step_titles.len(), step_titles[0]);
             self.step_channels().await?;
         } else {
-            let total_steps = 10;
+            let total_steps = step_titles.len();
 
             // Step 1: Database
-            print_step(1, total_steps, "Database Connection");
+            print_step(1, total_steps, step_titles[0]);
             self.step_database().await?;
 
             // Step 2: Security
-            print_step(2, total_steps, "Security");
+            print_step(2, total_steps, step_titles[1]);
             self.step_security().await?;
 
             // Step 3: Inference provider selection (unless skipped)
             if !self.config.skip_auth {
-                print_step(3, total_steps, "Inference Provider");
+                print_step(3, total_steps, step_titles[2]);
                 self.step_inference_provider().await?;
             } else {
                 let provider = self.require_wizard_provider("model selection")?;
@@ -189,31 +210,31 @@ impl SetupWizard {
             }
 
             // Step 4: Model selection
-            print_step(4, total_steps, "Model Selection");
+            print_step(4, total_steps, step_titles[3]);
             self.step_model_selection().await?;
 
             // Step 5: Embeddings
-            print_step(5, total_steps, "Embeddings (Semantic Search)");
+            print_step(5, total_steps, step_titles[4]);
             self.step_embeddings()?;
 
             // Step 6: Channel configuration
-            print_step(6, total_steps, "Channel Configuration");
+            print_step(6, total_steps, step_titles[5]);
             self.step_channels().await?;
 
             // Step 7: Heartbeat
-            print_step(7, total_steps, "Background Tasks");
+            print_step(7, total_steps, step_titles[6]);
             self.step_heartbeat()?;
 
             // Step 8: Hyperliquid runtime profile
-            print_step(8, total_steps, "Hyperliquid Runtime Profile");
+            print_step(8, total_steps, step_titles[7]);
             self.step_hyperliquid_runtime_profile()?;
 
             // Step 9: Wallet and vault policy
-            print_step(9, total_steps, "Wallet and Vault Policy");
+            print_step(9, total_steps, step_titles[8]);
             self.step_wallet_vault_policy()?;
 
             // Step 10: Verification backend
-            print_step(10, total_steps, "Verification Backend");
+            print_step(10, total_steps, step_titles[9]);
             self.step_verification_backend()?;
         }
 
