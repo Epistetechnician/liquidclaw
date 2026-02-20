@@ -174,7 +174,11 @@ async function connectWalletAndPrivy() {
   }
 
   const chainId = await state.ethereumProvider.request({ method: "eth_chainId" });
-  state.walletAddress = String(accounts[0]).toLowerCase();
+  const walletAddress = String(accounts[0] || "").trim();
+  if (!/^0x[a-fA-F0-9]{40}$/.test(walletAddress)) {
+    throw new Error("Wallet provider returned an invalid EVM address.");
+  }
+  state.walletAddress = walletAddress;
   state.chainId = String(chainId || "");
   el.walletAddress.value = state.walletAddress;
   el.walletChainId.value = state.chainId;
@@ -276,14 +280,26 @@ async function signMessage(message, walletAddress) {
   if (!state.ethereumProvider) {
     throw new Error("Wallet provider unavailable for signing.");
   }
-  const signature = await state.ethereumProvider.request({
-    method: "personal_sign",
-    params: [message, walletAddress],
-  });
-  if (!signature || typeof signature !== "string") {
-    throw new Error("Wallet signature failed.");
+  const trySign = async (params) => {
+    const signature = await state.ethereumProvider.request({
+      method: "personal_sign",
+      params,
+    });
+    if (!signature || typeof signature !== "string") {
+      throw new Error("Wallet signature failed.");
+    }
+    return signature;
+  };
+
+  try {
+    return await trySign([message, walletAddress]);
+  } catch (_errFirst) {
+    try {
+      return await trySign([walletAddress, message]);
+    } catch (_errSecond) {
+      throw new Error("Wallet signature failed.");
+    }
   }
-  return signature;
 }
 
 function readConfig() {
