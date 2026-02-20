@@ -1,5 +1,6 @@
 //! Routine management API handlers.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
@@ -111,6 +112,12 @@ pub async fn routines_detail_handler(
         })
         .collect();
 
+    let webhook_path = crate::agent::routine_engine::routine_webhook_path(routine.id, &routine.trigger);
+    let webhook_secret_configured = match &routine.trigger {
+        crate::agent::routine::Trigger::Webhook { secret, .. } => Some(secret.is_some()),
+        _ => None,
+    };
+
     Ok(Json(RoutineDetailResponse {
         id: routine.id,
         name: routine.name.clone(),
@@ -124,9 +131,30 @@ pub async fn routines_detail_handler(
         next_fire_at: routine.next_fire_at.map(|dt| dt.to_rfc3339()),
         run_count: routine.run_count,
         consecutive_failures: routine.consecutive_failures,
+        status: crate::agent::routine_engine::routine_status_label(&routine).to_string(),
+        health: crate::agent::routine_engine::routine_health_label(&routine).to_string(),
         created_at: routine.created_at.to_rfc3339(),
+        trigger_channel: crate::agent::routine_engine::routine_trigger_channel(&routine.trigger),
+        webhook_path,
+        webhook_secret_configured,
         recent_runs,
     }))
+}
+
+pub async fn routines_visibility_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<RoutineTriggerVisibilityResponse>, (StatusCode, String)> {
+    let store = state.store.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Database not available".to_string(),
+    ))?;
+
+    let routines = store
+        .list_routines(&state.user_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(build_routine_visibility_response(&routines)))
 }
 
 pub async fn routines_trigger_handler(
@@ -304,13 +332,10 @@ fn routine_to_info(r: &crate::agent::routine::Routine) -> RoutineInfo {
         crate::agent::routine::RoutineAction::Lightweight { .. } => "lightweight",
         crate::agent::routine::RoutineAction::FullJob { .. } => "full_job",
     };
-
-    let status = if !r.enabled {
-        "disabled"
-    } else if r.consecutive_failures > 0 {
-        "failing"
-    } else {
-        "active"
+    let webhook_path = crate::agent::routine_engine::routine_webhook_path(r.id, &r.trigger);
+    let webhook_secret_configured = match &r.trigger {
+        crate::agent::routine::Trigger::Webhook { secret, .. } => Some(secret.is_some()),
+        _ => None,
     };
 
     RoutineInfo {
@@ -325,6 +350,119 @@ fn routine_to_info(r: &crate::agent::routine::Routine) -> RoutineInfo {
         next_fire_at: r.next_fire_at.map(|dt| dt.to_rfc3339()),
         run_count: r.run_count,
         consecutive_failures: r.consecutive_failures,
-        status: status.to_string(),
+        status: crate::agent::routine_engine::routine_status_label(r).to_string(),
+        health: crate::agent::routine_engine::routine_health_label(r).to_string(),
+        trigger_channel: crate::agent::routine_engine::routine_trigger_channel(&r.trigger),
+        webhook_path,
+        webhook_secret_configured,
+    }
+}
+
+#[derive(Default)]
+struct ChannelRoutineAccumulator {
+    total_routines: u64,
+    enabled_routines: u64,
+    failing_routines: u64,
+    last_run_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn status_from_failures(enabled: u64, failing: u64) -> &'static str {
+    if enabled == 0 {
+        "idle"
+    } else if failing == 0 {
+        "healthy"
+    } else if failing < enabled {
+        "degraded"
+    } else {
+        "failing"
+    }
+}
+
+fn build_routine_visibility_response(
+    routines: &[crate::agent::routine::Routine],
+) -> RoutineTriggerVisibilityResponse {
+    let mut channels: BTreeMap<String, ChannelRoutineAccumulator> = BTreeMap::new();
+    let mut webhook_routes = Vec::new();
+    let mut webhook_total = 0u64;
+    let mut webhook_enabled = 0u64;
+    let mut webhook_with_secret = 0u64;
+    let mut webhook_failing = 0u64;
+
+    for routine in routines {
+        if let Some(channel_name) = crate::agent::routine_engine::routine_trigger_channel(&routine.trigger) {
+            let entry = channels.entry(channel_name).or_default();
+            entry.total_routines += 1;
+            if routine.enabled {
+                entry.enabled_routines += 1;
+            }
+            if routine.enabled && routine.consecutive_failures > 0 {
+                entry.failing_routines += 1;
+            }
+            if let Some(last_run_at) = routine.last_run_at
+                && match entry.last_run_at {
+                    Some(current) => last_run_at > current,
+                    None => true,
+                }
+            {
+                entry.last_run_at = Some(last_run_at);
+            }
+        }
+
+        if let crate::agent::routine::Trigger::Webhook { secret, .. } = &routine.trigger {
+            webhook_total += 1;
+            if routine.enabled {
+                webhook_enabled += 1;
+            }
+            if secret.is_some() {
+                webhook_with_secret += 1;
+            }
+            if routine.enabled && routine.consecutive_failures > 0 {
+                webhook_failing += 1;
+            }
+
+            webhook_routes.push(WebhookRouteInfo {
+                routine_id: routine.id,
+                routine_name: routine.name.clone(),
+                path: crate::agent::routine_engine::routine_webhook_path(routine.id, &routine.trigger)
+                    .unwrap_or_else(|| format!("/hooks/routine/{}", routine.id)),
+                enabled: routine.enabled,
+                secret_configured: secret.is_some(),
+                status: crate::agent::routine_engine::routine_health_label(routine).to_string(),
+            });
+        }
+    }
+
+    let channel_rows = channels
+        .into_iter()
+        .map(|(channel, row)| {
+            let healthy_routines = row.enabled_routines.saturating_sub(row.failing_routines);
+            RoutineChannelHealth {
+                channel,
+                total_routines: row.total_routines,
+                enabled_routines: row.enabled_routines,
+                healthy_routines,
+                failing_routines: row.failing_routines,
+                status: status_from_failures(row.enabled_routines, row.failing_routines).to_string(),
+                last_run_at: row.last_run_at.map(|dt| dt.to_rfc3339()),
+            }
+        })
+        .collect();
+
+    webhook_routes.sort_by(|a, b| a.path.cmp(&b.path).then(a.routine_name.cmp(&b.routine_name)));
+
+    RoutineTriggerVisibilityResponse {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        channels: channel_rows,
+        webhook: WebhookTriggerVisibility {
+            total_routines: webhook_total,
+            enabled_routines: webhook_enabled,
+            with_secret: webhook_with_secret,
+            status: if webhook_total == 0 {
+                "none".to_string()
+            } else {
+                status_from_failures(webhook_enabled, webhook_failing).to_string()
+            },
+            routes: webhook_routes,
+        },
     }
 }
