@@ -149,6 +149,13 @@ fn bootstrap_env_vars_from_settings(
         "OLLAMA_BASE_URL",
         settings.ollama_base_url.as_deref(),
     );
+    if let Some(selected_model) = settings.selected_model.as_deref() {
+        match settings.llm_backend.as_deref() {
+            Some("ollama") => push_env_var(&mut vars, "OLLAMA_MODEL", Some(selected_model)),
+            Some("openai_compatible") => push_env_var(&mut vars, "LLM_MODEL", Some(selected_model)),
+            _ => {}
+        }
+    }
     vars
 }
 
@@ -611,6 +618,7 @@ INJECTED="pwned"#;
             libsql_path: Some("/tmp/liquidclaw.db".to_string()),
             llm_backend: Some("openai_compatible".to_string()),
             openai_compatible_base_url: Some("https://example.ai/v1".to_string()),
+            selected_model: Some("openai/gpt-5.1-codex".to_string()),
             ..Default::default()
         };
 
@@ -621,6 +629,24 @@ INJECTED="pwned"#;
         assert_eq!(map.get("LIBSQL_PATH"), Some(&"/tmp/liquidclaw.db"));
         assert_eq!(map.get("LLM_BACKEND"), Some(&"openai_compatible"));
         assert_eq!(map.get("LLM_BASE_URL"), Some(&"https://example.ai/v1"));
+        assert_eq!(map.get("LLM_MODEL"), Some(&"openai/gpt-5.1-codex"));
+    }
+
+    #[test]
+    fn test_bootstrap_env_vars_from_settings_includes_ollama_model() {
+        let settings = crate::settings::Settings {
+            llm_backend: Some("ollama".to_string()),
+            ollama_base_url: Some("http://localhost:11434".to_string()),
+            selected_model: Some("glm-4.7-flash:latest".to_string()),
+            ..Default::default()
+        };
+
+        let vars = bootstrap_env_vars_from_settings(&settings);
+        let map: HashMap<&str, &str> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+        assert_eq!(map.get("LLM_BACKEND"), Some(&"ollama"));
+        assert_eq!(map.get("OLLAMA_BASE_URL"), Some(&"http://localhost:11434"));
+        assert_eq!(map.get("OLLAMA_MODEL"), Some(&"glm-4.7-flash:latest"));
     }
 
     #[test]

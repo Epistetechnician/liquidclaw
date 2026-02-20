@@ -22,15 +22,19 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use libsql::{Connection, Database as LibSqlDatabase};
 use rust_decimal::Decimal;
 
-use crate::agent::routine::{
-    NotifyConfig, Routine, RoutineAction, RoutineGuardrails, RoutineRun, RunStatus, Trigger,
+use crate::agent::{
+    IntentAuditRecord, VerificationStatus,
+    routine::{
+        NotifyConfig, Routine, RoutineAction, RoutineGuardrails, RoutineRun, RunStatus, Trigger,
+    },
 };
 use crate::context::JobState;
-use crate::db::Database;
+use crate::db::{Database, IntentAuditStore};
 use crate::error::DatabaseError;
 use crate::workspace::MemoryDocument;
 
 use crate::db::libsql_migrations;
+use serde_json::json;
 
 /// Explicit column list for routines table (matches positional access in `row_to_routine_libsql`).
 pub(crate) const ROUTINE_COLUMNS: &str = "\
@@ -128,6 +132,40 @@ impl LibSqlBackend {
             .map_err(|e| DatabaseError::Pool(format!("Failed to set busy_timeout: {}", e)))?;
         Ok(conn)
     }
+
+    async fn ensure_intent_audit_table(&self, conn: &mut Connection) -> Result<(), DatabaseError> {
+        conn.execute(
+            r#"
+            CREATE TABLE IF NOT EXISTS intent_audit_records (
+                intent_id TEXT PRIMARY KEY,
+                agent_id TEXT,
+                user_id TEXT NOT NULL,
+                intent_hash TEXT NOT NULL,
+                receipt_id TEXT NOT NULL,
+                receipt_hash TEXT NOT NULL,
+                verification_id TEXT,
+                verification_hash TEXT,
+                verification_status TEXT,
+                chain_hash TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            "#,
+            (),
+        )
+        .await?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_intent_audit_user ON intent_audit_records(user_id)",
+            (),
+        )
+        .await?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_intent_audit_chain ON intent_audit_records(chain_hash)",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 // ==================== Helper functions ====================
@@ -180,6 +218,48 @@ pub(crate) fn parse_job_state(s: &str) -> JobState {
         "stuck" => JobState::Stuck,
         "cancelled" => JobState::Cancelled,
         _ => JobState::Pending,
+    }
+
+    fn parse_uuid_opt(value: Option<String>) -> Result<Option<Uuid>, DatabaseError> {
+        match value {
+            Some(text) => Ok(Some(
+                Uuid::parse_str(&text).map_err(|e| DatabaseError::Query(e.to_string()))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    fn row_to_intent_audit_record(row: &libsql::Row) -> Result<IntentAuditRecord, DatabaseError> {
+        let intent_id =
+            Uuid::parse_str(&get_text(row, 0)).map_err(|e| DatabaseError::Query(e.to_string()))?;
+        let agent_id = parse_uuid_opt(get_opt_text(row, 1))?;
+        let user_id = get_text(row, 2);
+        let intent_hash = get_text(row, 3);
+        let receipt_id =
+            Uuid::parse_str(&get_text(row, 4)).map_err(|e| DatabaseError::Query(e.to_string()))?;
+        let receipt_hash = get_text(row, 5);
+        let verification_id = parse_uuid_opt(get_opt_text(row, 6))?;
+        let verification_hash = get_opt_text(row, 7);
+        let verification_status =
+            get_opt_text(row, 8).and_then(|value| VerificationStatus::from_str(&value));
+        let chain_hash = get_text(row, 9);
+        let workspace_path = get_text(row, 10);
+        let created_at = get_ts(row, 11);
+
+        Ok(IntentAuditRecord {
+            intent_id,
+            agent_id,
+            user_id,
+            intent_hash,
+            receipt_id,
+            receipt_hash,
+            verification_id,
+            verification_hash,
+            verification_status,
+            workspace_path,
+            chain_hash,
+            created_at,
+        })
     }
 }
 
@@ -374,6 +454,152 @@ pub(crate) fn row_to_routine_run_libsql(row: &libsql::Row) -> Result<RoutineRun,
         job_id: get_opt_text(row, 9).and_then(|s| s.parse().ok()),
         created_at: get_ts(row, 10),
     })
+}
+
+#[async_trait]
+impl IntentAuditStore for LibSqlBackend {
+    async fn persist_intent_audit_record(
+        &self,
+        record: &IntentAuditRecord,
+    ) -> Result<(), DatabaseError> {
+        let mut conn = self.connect().await?;
+        self.ensure_intent_audit_table(&mut conn).await?;
+
+        let verification_status = record.verification_status.map(|status| status.as_str());
+        conn.execute(
+            r#"
+            INSERT INTO intent_audit_records (
+                intent_id,
+                agent_id,
+                user_id,
+                intent_hash,
+                receipt_id,
+                receipt_hash,
+                verification_id,
+                verification_hash,
+                verification_status,
+                chain_hash,
+                workspace_path,
+                created_at
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+            ON CONFLICT (intent_id) DO UPDATE SET
+                agent_id = excluded.agent_id,
+                intent_hash = excluded.intent_hash,
+                receipt_id = excluded.receipt_id,
+                receipt_hash = excluded.receipt_hash,
+                verification_id = excluded.verification_id,
+                verification_hash = excluded.verification_hash,
+                verification_status = excluded.verification_status,
+                chain_hash = excluded.chain_hash,
+                workspace_path = excluded.workspace_path,
+                created_at = excluded.created_at
+            "#,
+            libsql::params![
+                record.intent_id.to_string(),
+                record.agent_id.map(|id| id.to_string()),
+                record.user_id.as_str(),
+                record.intent_hash.as_str(),
+                record.receipt_id.to_string(),
+                record.receipt_hash.as_str(),
+                record.verification_id.map(|id| id.to_string()),
+                record.verification_hash.as_deref(),
+                verification_status,
+                record.chain_hash.as_str(),
+                record.workspace_path.as_str(),
+                fmt_ts(&record.created_at),
+            ],
+        )
+        .await?;
+
+        let settings_payload = json!({
+            "intent_id": record.intent_id,
+            "receipt_id": record.receipt_id,
+            "chain_hash": record.chain_hash,
+            "workspace_path": record.workspace_path,
+            "verification_status": verification_status,
+            "created_at": record.created_at,
+        });
+
+        conn.execute(
+            r#"
+            INSERT INTO settings (user_id, key, value, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT (user_id, key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            "#,
+            libsql::params![
+                record.user_id.as_str(),
+                IntentAuditRecord::SETTINGS_KEY,
+                settings_payload.to_string(),
+                fmt_ts(&Utc::now()),
+            ],
+        )
+        .await?;
+
+        Ok(())
+    }
+
+    async fn get_intent_audit_record(
+        &self,
+        intent_id: Uuid,
+    ) -> Result<Option<IntentAuditRecord>, DatabaseError> {
+        let mut conn = self.connect().await?;
+        self.ensure_intent_audit_table(&mut conn).await?;
+
+        let mut rows = conn
+            .query(
+                r#"
+                SELECT intent_id, agent_id, user_id, intent_hash, receipt_id, receipt_hash,
+                       verification_id, verification_hash, verification_status,
+                       chain_hash, workspace_path, created_at
+                FROM intent_audit_records
+                WHERE intent_id = ?1
+                "#,
+                libsql::params![intent_id.to_string()],
+            )
+            .await?;
+
+        match rows.next().await {
+            Ok(Some(row)) => Ok(Some(row_to_intent_audit_record(&row)?)),
+            Ok(None) => Ok(None),
+            Err(e) => Err(DatabaseError::Query(e.to_string())),
+        }
+    }
+
+    async fn list_intent_audit_records(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<IntentAuditRecord>, DatabaseError> {
+        let mut conn = self.connect().await?;
+        self.ensure_intent_audit_table(&mut conn).await?;
+
+        let mut rows = conn
+            .query(
+                r#"
+                SELECT intent_id, agent_id, user_id, intent_hash, receipt_id, receipt_hash,
+                       verification_id, verification_hash, verification_status,
+                       chain_hash, workspace_path, created_at
+                FROM intent_audit_records
+                WHERE user_id = ?1
+                ORDER BY created_at DESC
+                LIMIT ?2
+                "#,
+                libsql::params![user_id, limit],
+            )
+            .await?;
+
+        let mut records = Vec::new();
+        loop {
+            match rows.next().await {
+                Ok(Some(row)) => records.push(row_to_intent_audit_record(&row)?),
+                Ok(None) => break,
+                Err(e) => return Err(DatabaseError::Query(e.to_string())),
+            }
+        }
+        Ok(records)
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LiquidClaw</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
   <script
     src="https://cdn.jsdelivr.net/npm/marked@17.0.2/lib/marked.umd.min.js"
@@ -34,6 +37,7 @@
     <!-- Tab Bar -->
     <div class="tab-bar">
       <button class="active" data-tab="chat">Chat</button>
+      <button data-tab="ops">Hyperliquid Ops</button>
       <button data-tab="memory">Memory</button>
       <button data-tab="jobs">Jobs</button>
       <button data-tab="logs">Logs</button>
@@ -71,6 +75,13 @@
           <textarea id="chat-input" placeholder="Type a message..." rows="1"></textarea>
           <button id="send-btn" onclick="sendMessage()">Send</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Hyperliquid Ops Tab -->
+    <div class="tab-panel" id="tab-ops">
+      <div class="ops-container" id="ops-dashboard">
+        <div class="ops-loading">Loading Hyperliquid operational context...</div>
       </div>
     </div>
 

@@ -209,6 +209,9 @@ in bootstrap env. Runtime NEAR session validation is executed only for
 3. On timeout or error → use static fallback list
 4. Present list + "Custom model ID" escape hatch
 5. Store in `self.settings.selected_model`
+6. Provider-specific runtime uses this selected value as fallback model
+   - Ollama: `selected_model` is used when `OLLAMA_MODEL` env var is unset
+   - OpenAI-compatible: `selected_model` is used when `LLM_MODEL` env var is unset
 
 **Model fetchers pass the cached API key explicitly:**
 ```rust
@@ -298,11 +301,11 @@ reuse NEAR/OpenAI embeddings options instead of provider-native embeddings.
 
 ---
 
-### Step 8: Hyperliquid Runtime Profile
+### Step 8: Hyperliquid Runtime Profile + Copytrading Initialization
 
 **Module:** `wizard.rs` → `step_hyperliquid_runtime_profile()`
 
-**Goal:** Configure Hyperliquid network targets, resiliency, and paper/live policy.
+**Goal:** Configure Hyperliquid network targets, resiliency, paper/live policy, and fixed copytrading guardrails.
 
 **Flow:**
 1. Normalize current values (`network`, `paper_live_policy`) with safe defaults:
@@ -319,6 +322,14 @@ reuse NEAR/OpenAI embeddings options instead of provider-native embeddings.
 8. Prompt paper/live policy (`paper_only`, `paper_first`, `live_allowed`)
 9. Safety confirmation for `mainnet + live_allowed`; decline forces `paper_first`
 10. Persist to `self.settings.hyperliquid_runtime`
+11. Configure WS-10 copytrading profile:
+    - max mirrored allocation (USD)
+    - per-trade notional cap (USD)
+    - max leverage
+    - symbol allowlist / denylist
+    - max slippage (bps)
+    - information-sharing scope (`none`, `signals_only`, `signals_and_execution`, `full_audit`)
+12. Persist to `self.settings.copytrading`
 
 **Network defaults (used when overrides are unset):**
 - `testnet`: `https://api.hyperliquid-testnet.xyz`, `wss://api.hyperliquid-testnet.xyz/ws`
@@ -338,20 +349,23 @@ reuse NEAR/OpenAI embeddings options instead of provider-native embeddings.
    - max position: `1000` USD
    - leverage cap: `2`
    - kill switch: enabled, behavior `pause_agent`
-2. Ask to keep current policy (default: yes)
-3. Prompt custody mode (`operator_wallet`, `user_wallet`, `dual_mode`)
-4. Prompt addresses:
-   - operator wallet required for `operator_wallet` and `dual_mode`
-   - user wallet required for `user_wallet` and `dual_mode`
-   - vault address optional
-5. Validate wallet/vault format: `0x` prefix + 40 hex chars
-6. Prompt max position size in USD (`> 0`)
-7. Prompt leverage cap (`> 0`)
-8. Prompt kill switch enabled/disabled
-9. If enabled: prompt behavior (`pause_agent`, `cancel_open_orders`, `cancel_and_flatten`)
-10. If disabled: force behavior to `pause_agent`
-11. Enforce custody/address requirements via `validate_wallet_policy_requirements()`
-12. Persist to `self.settings.wallet_vault_policy`
+2. Validate whether current custody/address combination is complete
+3. If incomplete, force reconfiguration (cannot keep invalid/incomplete policy)
+4. Prompt custody mode (`operator_wallet`, `user_wallet`, `dual_mode`)
+5. For operator/user wallets, prompt provisioning method:
+   - keep current address (if valid)
+   - add existing wallet address
+   - create new wallet address locally (paper/dev scaffold)
+   - skip (only when wallet is optional for selected custody mode)
+6. Prompt vault address (optional)
+7. Validate wallet/vault format: `0x` prefix + 40 hex chars
+8. Prompt max position size in USD (`> 0`)
+9. Prompt leverage cap (`> 0`)
+10. Prompt kill switch enabled/disabled
+11. If enabled: prompt behavior (`pause_agent`, `cancel_open_orders`, `cancel_and_flatten`)
+12. If disabled: force behavior to `pause_agent`
+13. Enforce custody/address requirements via `validate_wallet_policy_requirements()`
+14. Persist to `self.settings.wallet_vault_policy`
 
 ---
 
@@ -460,7 +474,9 @@ Final step of the wizard:
    - LIBSQL_URL       (if turso sync)
    - LLM_BACKEND      (always, when set)
    - LLM_BASE_URL     (if openai_compatible)
-   - OLLAMA_BASE_URL   (if ollama)
+   - LLM_MODEL        (if openai_compatible + model selected)
+   - OLLAMA_BASE_URL  (if ollama)
+   - OLLAMA_MODEL     (if ollama + model selected)
 4. Print configuration summary
 ```
 
@@ -519,6 +535,12 @@ pub struct Settings {
 
     // Step 10: Verification backend
     pub verification_backend: VerificationBackendSettings, // eigencloud + local signed fallback
+
+    // Step 12: Copytrading initialization profile
+    pub copytrading: CopyTradingSettings,    // allocation, per-trade cap, leverage, symbols, sharing scope
+
+    // Deterministic intent/execution/verification contract settings
+    pub intent_runtime: IntentRuntimeSettings,
 
     // Advanced (not in wizard, set via `liquidclaw config set`)
     pub agent: AgentSettings,

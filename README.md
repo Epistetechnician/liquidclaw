@@ -5,293 +5,397 @@
 <h1 align="center">LiquidClaw</h1>
 
 <p align="center">
-  <strong>Your secure personal AI assistant, always on your side</strong>
+  <strong>Verifiable Hyperliquid agent kit built on the IronClaw runtime baseline.</strong>
 </p>
 
 <p align="center">
-  <a href="#philosophy">Philosophy</a> •
-  <a href="#features">Features</a> •
-  <a href="#installation">Installation</a> •
-  <a href="#configuration">Configuration</a> •
-  <a href="#security">Security</a> •
-  <a href="#architecture">Architecture</a>
+  <a href="#status-snapshot">Status</a> •
+  <a href="#what-liquidclaw-is">What It Is</a> •
+  <a href="#quick-start-source">Quick Start</a> •
+  <a href="#onboarding-flow-10-steps">Onboarding</a> •
+  <a href="#channels-and-interfaces">Channels</a> •
+  <a href="#security-model">Security</a> •
+  <a href="#development-and-validation">Development</a>
 </p>
 
 ---
 
-## Philosophy
+## Status Snapshot
 
-LiquidClaw is built on a simple principle: **your AI assistant should work for you, not against you**.
+As of **2026-02-19**:
 
-In a world where AI systems are increasingly opaque about data handling and aligned with corporate interests, LiquidClaw takes a different approach:
+- Fork baseline parity with IronClaw runtime is in place (wizard, CLI surface, channels, sandbox, DB bootstrap, security layers).
+- Hyperliquid/verifiability implementation has delivered:
+  - Provider-agnostic LLM backend selection and auth/session hardening (MS-0 Track D, partial complete).
+  - Crypto-focused REPL command surface, alias canonicalization, typo suggestions, and structured stage/incident status events (WS-2 complete).
+  - Typed `IntentEnvelope`, `ExecutionReceipt`, and `VerificationRecord` artifacts, plus Hyperliquid tool integration and HyperClaw bridge routes (WS-3 complete).
+- Remaining work is tracked in:
+  - `docs/LIQUIDCLAW_E2E_TODO_PRD.md`
+  - `docs/LIQUIDCLAW_VERIFIABLE_HL_AGENT_KIT_PRD.md`
 
-- **Your data stays yours** - All information is stored locally, encrypted, and never leaves your control
-- **Transparency by design** - Open source, auditable, no hidden telemetry or data harvesting
-- **Self-expanding capabilities** - Build new tools on the fly without waiting for vendor updates
-- **Defense in depth** - Multiple security layers protect against prompt injection and data exfiltration
+## What LiquidClaw Is
 
-LiquidClaw is the AI assistant you can actually trust with your personal and professional life.
+LiquidClaw is a Rust runtime for personal/operator AI workflows with:
 
-## Fork Baseline
+- Hyperliquid-first execution policy and paper/live guardrails.
+- Deterministic receipt-oriented workflow artifacts.
+- Local-first control plane (REPL + web gateway + optional webhook/channels).
+- Multi-layer security (WASM capability sandboxing, secrets isolation, content safety controls).
+- Extensible tool/channel system (built-ins, MCP, WASM components).
 
-This repository currently tracks a full-flow fork baseline of IronClaw, including the setup wizard, REPL, channel runtime, and operational CLI surface, rebranded as `liquidclaw`.
+This repository is not a greenfield rewrite. It is an actively maintained fork baseline with Hyperliquid-native and verifiability layers being added incrementally.
 
-Fork status and Hyperliquid-native layering plan:
+See:
 
 - `docs/LIQUIDCLAW_FORK_STATUS.md`
-- `docs/LOCAL_VERIFICATION.md`
-
-## Features
-
-### Security First
-
-- **WASM Sandbox** - Untrusted tools run in isolated WebAssembly containers with capability-based permissions
-- **Credential Protection** - Secrets are never exposed to tools; injected at the host boundary with leak detection
-- **Prompt Injection Defense** - Pattern detection, content sanitization, and policy enforcement
-- **Endpoint Allowlisting** - HTTP requests only to explicitly approved hosts and paths
-
-### Always Available
-
-- **Multi-channel** - REPL, HTTP webhooks, WASM channels (Telegram, Slack), and web gateway
-- **Docker Sandbox** - Isolated container execution with per-job tokens and orchestrator/worker pattern
-- **Web Gateway** - Browser UI with real-time SSE/WebSocket streaming
-- **Routines** - Cron schedules, event triggers, webhook handlers for background automation
-- **Heartbeat System** - Proactive background execution for monitoring and maintenance tasks
-- **Parallel Jobs** - Handle multiple requests concurrently with isolated contexts
-- **Self-repair** - Automatic detection and recovery of stuck operations
-
-### Self-Expanding
-
-- **Dynamic Tool Building** - Describe what you need, and LiquidClaw builds it as a WASM tool
-- **MCP Protocol** - Connect to Model Context Protocol servers for additional capabilities
-- **Plugin Architecture** - Drop in new WASM tools and channels without restarting
-
-### Persistent Memory
-
-- **Hybrid Search** - Full-text + vector search using Reciprocal Rank Fusion
-- **Workspace Filesystem** - Flexible path-based storage for notes, logs, and context
-- **Identity Files** - Maintain consistent personality and preferences across sessions
-
-## Installation
-
-### Prerequisites
-
-- Rust 1.92+
-- PostgreSQL 15+ with [pgvector](https://github.com/pgvector/pgvector) extension
-- NEAR AI account (authentication handled via setup wizard)
-
-## Download or Build
-
-Visit [Releases page](https://github.com/nearai/liquidclaw/releases/) to see the latest updates.
-
-<details>
-  <summary>Install via Windows Installer (Windows)</summary>
-
-Download the [Windows Installer](https://github.com/nearai/liquidclaw/releases/latest/download/liquidclaw-x86_64-pc-windows-msvc.msi) and run it.
-
-</details>
-
-<details>
-  <summary>Install via powershell script (Windows)</summary>
-
-```sh
-irm https://github.com/nearai/liquidclaw/releases/latest/download/liquidclaw-installer.ps1 | iex
-```
-
-</details>
-
-<details>
-  <summary>Install via shell script (macOS, Linux, Windows/WSL)</summary>
-
-```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nearai/liquidclaw/releases/latest/download/liquidclaw-installer.sh | sh
-```
-</details>
-
-<details>
-  <summary>Compile the source code (Cargo on Windows, Linux, macOS)</summary>
-
-Install it with `cargo`, just make sure you have [Rust](https://rustup.rs) installed on your computer.
-
-```bash
-# Clone the repository
-git clone https://github.com/nearai/liquidclaw.git
-cd liquidclaw
-
-# Build
-cargo build --release
-
-# Run tests
-cargo test
-```
-
-For **full release** (after modifying channel sources), run `./scripts/build-all.sh` to rebuild channels first.
-
-</details>
-
-### Database Setup
-
-```bash
-# Create database
-createdb liquidclaw
-
-# Enable pgvector
-psql liquidclaw -c "CREATE EXTENSION IF NOT EXISTS vector;"
-```
-
-## Configuration
-
-Run the setup wizard to configure LiquidClaw:
-
-```bash
-liquidclaw onboard
-```
-
-The wizard handles database connection, NEAR AI authentication (via browser OAuth),
-and secrets encryption (using your system keychain). Settings are persisted in the
-connected database; bootstrap variables (e.g. `DATABASE_URL`, `LLM_BACKEND`) are
-written to `~/.liquidclaw/.env` so they are available before the database connects.
-
-## Security
-
-LiquidClaw implements defense in depth to protect your data and prevent misuse.
-
-### WASM Sandbox
-
-All untrusted tools run in isolated WebAssembly containers:
-
-- **Capability-based permissions** - Explicit opt-in for HTTP, secrets, tool invocation
-- **Endpoint allowlisting** - HTTP requests only to approved hosts/paths
-- **Credential injection** - Secrets injected at host boundary, never exposed to WASM code
-- **Leak detection** - Scans requests and responses for secret exfiltration attempts
-- **Rate limiting** - Per-tool request limits to prevent abuse
-- **Resource limits** - Memory, CPU, and execution time constraints
-
-```
-WASM ──► Allowlist ──► Leak Scan ──► Credential ──► Execute ──► Leak Scan ──► WASM
-         Validator     (request)     Injector       Request     (response)
-```
-
-### Prompt Injection Defense
-
-External content passes through multiple security layers:
-
-- Pattern-based detection of injection attempts
-- Content sanitization and escaping
-- Policy rules with severity levels (Block/Warn/Review/Sanitize)
-- Tool output wrapping for safe LLM context injection
-
-### Data Protection
-
-- All data stored locally in your PostgreSQL database
-- Secrets encrypted with AES-256-GCM
-- No telemetry, analytics, or data sharing
-- Full audit log of all tool executions
+- `FEATURE_PARITY.md`
 
 ## Architecture
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│                          Channels                              │
-│  ┌──────┐  ┌──────┐   ┌─────────────┐  ┌─────────────┐         │
-│  │ REPL │  │ HTTP │   │WASM Channels│  │ Web Gateway │         │
-│  └──┬───┘  └──┬───┘   └──────┬──────┘  │ (SSE + WS)  │         │
-│     │         │              │         └──────┬──────┘         │
-│     └─────────┴──────────────┴────────────────┘                │
-│                              │                                 │
-│                    ┌─────────▼─────────┐                       │
-│                    │    Agent Loop     │  Intent routing       │
-│                    └────┬──────────┬───┘                       │
-│                         │          │                           │
-│              ┌──────────▼────┐  ┌──▼───────────────┐           │
-│              │  Scheduler    │  │ Routines Engine  │           │
-│              │(parallel jobs)│  │(cron, event, wh) │           │
-│              └──────┬────────┘  └────────┬─────────┘           │
-│                     │                    │                     │
-│       ┌─────────────┼────────────────────┘                     │
-│       │             │                                          │
-│   ┌───▼─────┐  ┌────▼────────────────┐                         │
-│   │ Local   │  │    Orchestrator     │                         │
-│   │Workers  │  │  ┌───────────────┐  │                         │
-│   │(in-proc)│  │  │ Docker Sandbox│  │                         │
-│   └───┬─────┘  │  │   Containers  │  │                         │
-│       │        │  │ ┌───────────┐ │  │                         │
-│       │        │  │ │Worker / CC│ │  │                         │
-│       │        │  │ └───────────┘ │  │                         │
-│       │        │  └───────────────┘  │                         │
-│       │        └─────────┬───────────┘                         │
-│       └──────────────────┤                                     │
-│                          │                                     │
-│              ┌───────────▼──────────┐                          │
-│              │    Tool Registry     │                          │
-│              │  Built-in, MCP, WASM │                          │
-│              └──────────────────────┘                          │
-└────────────────────────────────────────────────────────────────┘
+```text
+Channels/Ingress
+  - REPL
+  - Web gateway (HTTP + SSE + WS)
+  - HTTP webhook
+  - WASM channels (Telegram, Slack, custom)
+          │
+          ▼
+Agent loop + router + scheduler + routine engine
+          │
+          ├─ Tool registry
+          │    - Built-in tools
+          │    - MCP servers
+          │    - WASM tools
+          │    - Hyperliquid execute tool
+          │
+          ├─ Workspace/memory (hybrid search)
+          ├─ Database (PostgreSQL or libSQL/Turso)
+          ├─ Secrets store (encrypted at rest)
+          └─ Orchestrator/worker sandbox path (Docker + policy controls)
 ```
 
-### Core Components
+Major module roots:
 
-| Component | Purpose |
-|-----------|---------|
-| **Agent Loop** | Main message handling and job coordination |
-| **Router** | Classifies user intent (command, query, task) |
-| **Scheduler** | Manages parallel job execution with priorities |
-| **Worker** | Executes jobs with LLM reasoning and tool calls |
-| **Orchestrator** | Container lifecycle, LLM proxying, per-job auth |
-| **Web Gateway** | Browser UI with chat, memory, jobs, logs, extensions, routines |
-| **Routines Engine** | Scheduled (cron) and reactive (event, webhook) background tasks |
-| **Workspace** | Persistent memory with hybrid search |
-| **Safety Layer** | Prompt injection defense and content sanitization |
+- `src/agent/`
+- `src/channels/`
+- `src/tools/`
+- `src/setup/`
+- `src/settings.rs`
+- `src/config/`
 
-## Usage
+## Quick Start (Source)
+
+Run from the repository root:
 
 ```bash
-# First-time setup (configures database, auth, etc.)
-liquidclaw onboard
+cd liquidclaw
+```
 
-# Start interactive REPL
+### 1) Developer bootstrap
+
+```bash
+./scripts/dev-setup.sh
+```
+
+This prepares:
+
+- Rust toolchain prerequisites
+- `wasm32-wasip2` target
+- `wasm-tools`
+- `cargo check` and default test pass
+
+### 2) Run onboarding
+
+```bash
+cargo run -- onboard
+```
+
+### 3) Start LiquidClaw
+
+```bash
 cargo run
-
-# With debug logging
-RUST_LOG=liquidclaw=debug cargo run
 ```
 
-## Development
+Default behavior:
+
+- Runs the agent runtime (`run` command path).
+- Starts enabled channels (REPL, gateway, optional HTTP/WASM channels).
+- If gateway is enabled, startup logs include a URL with bearer token query param:
+  - `http://<host>:<port>/?token=<generated-or-configured-token>`
+
+## Prerequisites
+
+- Rust **1.92+** (`rust-toolchain.toml` / local verification script target: `1.92.0`)
+- One database backend:
+  - PostgreSQL 15+ (with `pgvector` for semantic search), or
+  - libSQL/Turso
+- Optional but commonly needed:
+  - Docker (sandbox jobs)
+  - `ngrok`/`cloudflared`/`tailscale` (tunnel/webhook scenarios)
+
+## Onboarding Flow (10 Steps)
+
+The onboarding wizard is the authoritative runtime setup path:
 
 ```bash
-# Format code
-cargo fmt
-
-# Lint
-cargo clippy --all --benches --tests --examples --all-features
-
-# Run tests
-createdb liquidclaw_test
-cargo test
-
-# Run specific test
-cargo test test_name
+liquidclaw onboard
 ```
 
-- **Telegram channel**: See [docs/TELEGRAM_SETUP.md](docs/TELEGRAM_SETUP.md) for setup and DM pairing.
-- **Changing channel sources**: Run `./channels-src/telegram/build.sh` before `cargo build` so the updated WASM is bundled.
+Specified in `src/setup/README.md` with current 10-step flow:
 
-## OpenClaw Heritage
+1. Database connection
+2. Security/master key
+3. Inference provider
+4. Model selection
+5. Embeddings
+6. Channel configuration
+7. Heartbeat
+8. Hyperliquid runtime profile
+9. Wallet and vault policy
+10. Verification backend
 
-LiquidClaw is a Rust reimplementation inspired by [OpenClaw](https://github.com/openclaw/openclaw). See [FEATURE_PARITY.md](FEATURE_PARITY.md) for the complete tracking matrix.
+### Supported LLM backends
 
-Key differences:
+- `nearai`
+- `anthropic`
+- `openai`
+- `ollama`
+- `openai_compatible`
+- `tinfoil`
 
-- **Rust vs TypeScript** - Native performance, memory safety, single binary
-- **WASM sandbox vs Docker** - Lightweight, capability-based security
-- **PostgreSQL vs SQLite** - Production-ready persistence
-- **Security-first design** - Multiple defense layers, credential protection
+### Configuration layering
+
+- Env vars override DB/defaults.
+- Bootstrap env is persisted to: `~/.liquidclaw/.env`
+- Full settings are persisted in the DB `settings` table.
+
+## Channels and Interfaces
+
+### REPL
+
+- Always available unless disabled explicitly.
+- Includes crypto-focused command surface (`/positions`, `/exposure`, `/funding`, `/vault`, `/risk`, `/pause-agent`, `/resume-agent`, `/verify`, `/receipts`).
+- Includes typo-tolerant slash command suggestions and structured runtime stage rendering.
+
+### Web Gateway
+
+- Enabled by default (`GATEWAY_ENABLED=true` unless overridden).
+- Default bind: `127.0.0.1:3000`.
+- Includes chat, jobs, memory, routines, extensions, skills, settings, logs, and gateway status routes.
+- Auth: bearer token middleware on protected routes.
+
+Public health route:
+
+- `GET /api/health`
+
+OpenAI-compatible routes (protected):
+
+- `POST /v1/chat/completions`
+- `GET /v1/models`
+
+### HTTP Webhook Channel
+
+Enable by setting `HTTP_HOST` and/or `HTTP_PORT` (default port `8080` when enabled).
+
+### WASM Channels
+
+- Loaded from `~/.liquidclaw/channels` by default.
+- Bundled Telegram channel can be installed by onboarding flow.
+- Custom channels follow `docs/BUILDING_CHANNELS.md`.
+
+### Telegram + Pairing
+
+Telegram setup guide:
+
+- `docs/TELEGRAM_SETUP.md`
+
+Pairing commands:
+
+```bash
+liquidclaw pairing list telegram
+liquidclaw pairing list telegram --json
+liquidclaw pairing approve telegram <PAIR_CODE>
+```
+
+## CLI Surface
+
+Top-level commands:
+
+- `run` (default when no subcommand)
+- `onboard`
+- `config`
+- `tool`
+- `mcp`
+- `memory`
+- `pairing`
+- `service`
+- `doctor`
+- `status`
+
+Useful examples:
+
+```bash
+# Runtime diagnostics
+liquidclaw status
+liquidclaw doctor
+
+# Config
+liquidclaw config list
+liquidclaw config get agent.max_parallel_jobs
+liquidclaw config set heartbeat.enabled true
+
+# Memory workspace
+liquidclaw memory status
+liquidclaw memory search "risk limit"
+liquidclaw memory tree
+
+# WASM tools
+liquidclaw tool list
+liquidclaw tool install ./tools-src/<tool>
+
+# MCP
+liquidclaw mcp list
+liquidclaw mcp add <name> <url>
+liquidclaw mcp auth <name>
+```
+
+## Hyperliquid and Verifiability Surfaces
+
+Implemented runtime surfaces:
+
+- `src/agent/intent.rs`
+  - Typed intent/execution/verification artifacts.
+- `src/tools/hyperliquid.rs`
+  - Deterministic paper execution simulation with immutable receipt generation.
+- `src/settings.rs`
+  - Hyperliquid runtime profile, wallet/vault policy, verification backend settings.
+
+Bridge route contracts (HyperClaw side):
+
+- `app/api/liquidclaw/intents/route.ts`
+- `app/api/liquidclaw/execute/route.ts`
+- `app/api/liquidclaw/verify/route.ts`
+- `app/api/liquidclaw/runs/[id]/route.ts`
+
+Execution planning and acceptance gates:
+
+- `docs/LIQUIDCLAW_VERIFIABLE_HL_AGENT_KIT_PRD.md`
+- `docs/LIQUIDCLAW_E2E_TODO_PRD.md`
+
+## Security Model
+
+Core controls:
+
+- WASM capability sandbox for tools/channels.
+- HTTP allowlisting and rate limits in capability descriptors.
+- Secret placeholder injection at host boundary; secrets are not exposed to guest binaries.
+- Prompt-injection defense and sanitization pipeline.
+- Encrypted secret storage with OS keychain or env master key path.
+- Containerized execution path for sandbox jobs (orchestrator/worker).
+
+Reference code:
+
+- `src/tools/wasm/`
+- `src/channels/wasm/`
+- `src/safety/`
+- `src/secrets/`
+- `src/sandbox/`
+
+## Key Environment Variables
+
+Core runtime:
+
+- `DATABASE_BACKEND` (`postgres` or `libsql`)
+- `DATABASE_URL` (required for postgres backend)
+- `LIBSQL_PATH`, `LIBSQL_URL`, `LIBSQL_AUTH_TOKEN` (libSQL/Turso path)
+- `LLM_BACKEND`
+- Provider-specific API/session vars (for chosen backend)
+
+Gateway/channels:
+
+- `GATEWAY_ENABLED`, `GATEWAY_HOST`, `GATEWAY_PORT`, `GATEWAY_AUTH_TOKEN`
+- `HTTP_HOST`, `HTTP_PORT`, `HTTP_WEBHOOK_SECRET`
+- `WASM_CHANNELS_DIR`, `WASM_CHANNELS_ENABLED`
+
+Hyperliquid profile:
+
+- `HYPERLIQUID_NETWORK`
+- `HYPERLIQUID_API_BASE_URL`
+- `HYPERLIQUID_WS_URL`
+- `HYPERLIQUID_TIMEOUT_MS`
+- `HYPERLIQUID_MAX_RETRIES`
+- `HYPERLIQUID_RETRY_BACKOFF_MS`
+- `HYPERLIQUID_PAPER_LIVE_POLICY`
+
+Wallet/vault policy:
+
+- `HYPERLIQUID_CUSTODY_MODE`
+- `HYPERLIQUID_OPERATOR_WALLET_ADDRESS`
+- `HYPERLIQUID_USER_WALLET_ADDRESS`
+- `HYPERLIQUID_VAULT_ADDRESS`
+- `HYPERLIQUID_MAX_POSITION_SIZE_USD`
+- `HYPERLIQUID_LEVERAGE_CAP`
+- `HYPERLIQUID_KILL_SWITCH_ENABLED`
+- `HYPERLIQUID_KILL_SWITCH_BEHAVIOR`
+
+Verification backend:
+
+- `VERIFICATION_BACKEND`
+- `EIGENCLOUD_ENDPOINT`
+- `EIGENCLOUD_AUTH_SCHEME`
+- `EIGENCLOUD_AUTH_TOKEN`
+- `EIGENCLOUD_TIMEOUT_MS`
+- `VERIFICATION_FALLBACK_ENABLED`
+- `VERIFICATION_FALLBACK_SIGNING_KEY_ID`
+- `VERIFICATION_FALLBACK_CHAIN_PATH`
+- `VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS`
+
+Use `.env.example` and `src/setup/README.md` as authoritative references for bootstrapping and semantics.
+
+## Development and Validation
+
+### Fast local checks
+
+```bash
+cargo fmt --all --check
+cargo check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features -- --nocapture
+```
+
+### Full local verification script
+
+```bash
+./scripts/verify-local.sh
+```
+
+This script validates toolchain, formatting, compile, lint, tests, and rebrand sweep.
+
+### Build all bundled artifacts
+
+```bash
+./scripts/build-all.sh
+```
+
+When changing Telegram channel source, run `./channels-src/telegram/build.sh` before rebuilding the main binary so bundled WASM bytes stay aligned with source.
+
+## Documentation Index
+
+- Fork status: `docs/LIQUIDCLAW_FORK_STATUS.md`
+- Product directive: `docs/LIQUIDCLAW_VERIFIABLE_HL_AGENT_KIT_PRD.md`
+- Execution checklist: `docs/LIQUIDCLAW_E2E_TODO_PRD.md`
+- Local verification: `docs/LOCAL_VERIFICATION.md`
+- Channel builds: `docs/BUILDING_CHANNELS.md`
+- Telegram setup: `docs/TELEGRAM_SETUP.md`
+- Setup specification: `src/setup/README.md`
+- Parity tracking: `FEATURE_PARITY.md`
+- Changelog: `CHANGELOG.md`
 
 ## License
 
 Licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT License ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 (`LICENSE-APACHE`)
+- MIT (`LICENSE-MIT`)
 
 at your option.

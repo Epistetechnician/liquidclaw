@@ -17,6 +17,7 @@ pub mod context_monitor;
 pub mod cost_guard;
 mod dispatcher;
 mod heartbeat;
+pub mod attestation;
 pub mod intent;
 pub mod job_monitor;
 mod router;
@@ -38,12 +39,15 @@ pub use compaction::{CompactionResult, ContextCompactor};
 pub use context_monitor::{CompactionStrategy, ContextBreakdown, ContextMonitor};
 pub use heartbeat::{HeartbeatConfig, HeartbeatResult, HeartbeatRunner, spawn_heartbeat};
 pub use intent::{
-    ArtifactValidationError, ExecutionMode, ExecutionReceipt, ExecutionSide,
-    INTENT_ARTIFACT_CONTRACT_VERSION, INTENT_ARTIFACT_HASH_ALGORITHM, IntentEnvelope,
-    RiskLimitsPayload, SimulatedFill, StrategyPayload, VerificationBackend, VerificationRecord,
-    VerificationStatus,
+    A2aCopyTradingMessage, A2aExecutionIntentContract, A2aPolicyNegotiationContract,
+    A2aSignalPublicationContract, ArtifactValidationError, CopyTradingInitializationProfile,
+    ExecutionMode, ExecutionReceipt, ExecutionSide, INTENT_ARTIFACT_CONTRACT_VERSION,
+    INTENT_ARTIFACT_HASH_ALGORITHM, InformationSharingScope, IntentEnvelope, ProviderRevenueAttribution,
+    ProviderSettlementSplit, RevenueShareSettlementReceipt, RiskLimitsPayload, SignalFeeSchedule,
+    SignalProviderIdentity, SimulatedFill, StrategyPayload, VerificationBackend,
+    VerificationRecord, VerificationStatus, deterministic_hash,
 };
-pub use router::{MessageIntent, Router};
+pub use router::{CompiledCopyTradePolicy, MessageIntent, Router, compile_copytrade_policy};
 pub use routine::{Routine, RoutineAction, RoutineRun, Trigger};
 pub use routine_engine::RoutineEngine;
 pub use scheduler::Scheduler;

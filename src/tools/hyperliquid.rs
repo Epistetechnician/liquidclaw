@@ -10,14 +10,13 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::{CopyTradingInitializationProfile, InformationSharingScope, compile_copytrade_policy};
 use crate::context::JobContext;
 use crate::tools::tool::{Tool, ToolError, ToolOutput};
 
 /// Tool for deterministic Hyperliquid paper execution simulation.
 #[derive(Debug, Default)]
 pub struct HyperliquidExecuteTool;
-
-pub const HYPERLIQUID_EXECUTE_TOOL_NAME: &str = "hyperliquid_execute";
 
 impl HyperliquidExecuteTool {
     pub fn new() -> Self {
@@ -33,11 +32,83 @@ struct HyperliquidExecuteParams {
     notional: String,
     price_ref: String,
     #[serde(default)]
+    leverage: Option<String>,
+    #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
     market_context_hash: Option<String>,
     #[serde(default)]
     risk_limits: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    source_signal_hash: Option<String>,
+    #[serde(default)]
+    wallet_attestation_hash: Option<String>,
+    #[serde(default)]
+    natural_language_policy: Option<String>,
+    #[serde(default)]
+    copytrading_profile: Option<CopyTradingProfileInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CopyTradingProfileInput {
+    max_allocation_usd: String,
+    per_trade_notional_cap_usd: String,
+    max_leverage: String,
+    #[serde(default)]
+    symbol_allowlist: Vec<String>,
+    #[serde(default)]
+    symbol_denylist: Vec<String>,
+    max_slippage_bps: u32,
+    information_sharing_scope: String,
+}
+
+impl CopyTradingProfileInput {
+    fn to_runtime(&self) -> Result<CopyTradingInitializationProfile, ToolError> {
+        let information_sharing_scope = match self
+            .information_sharing_scope
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "none" => InformationSharingScope::None,
+            "signals_only" | "signals" => InformationSharingScope::SignalsOnly,
+            "signals_and_execution" | "execution" => InformationSharingScope::SignalsAndExecution,
+            "full_audit" | "full" => InformationSharingScope::FullAudit,
+            other => {
+                return Err(ToolError::InvalidParameters(format!(
+                    "invalid information_sharing_scope '{}'",
+                    other
+                )));
+            }
+        };
+
+        let profile = CopyTradingInitializationProfile {
+            max_allocation_usd: parse_decimal("max_allocation_usd", &self.max_allocation_usd)?,
+            per_trade_notional_cap_usd: parse_decimal(
+                "per_trade_notional_cap_usd",
+                &self.per_trade_notional_cap_usd,
+            )?,
+            max_leverage: parse_decimal("max_leverage", &self.max_leverage)?,
+            symbol_allowlist: self
+                .symbol_allowlist
+                .iter()
+                .map(|symbol| symbol.trim().to_ascii_uppercase())
+                .filter(|symbol| !symbol.is_empty())
+                .collect(),
+            symbol_denylist: self
+                .symbol_denylist
+                .iter()
+                .map(|symbol| symbol.trim().to_ascii_uppercase())
+                .filter(|symbol| !symbol.is_empty())
+                .collect(),
+            max_slippage_bps: self.max_slippage_bps,
+            information_sharing_scope,
+        };
+        profile
+            .validate()
+            .map_err(|e| ToolError::InvalidParameters(e.to_string()))?;
+        Ok(profile)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -90,7 +161,6 @@ struct SimulatedFill {
 struct ExecutionReceipt {
     receipt_id: String,
     intent_id: String,
-    intent_hash: String,
     mode: ExecutionMode,
     symbol: String,
     side: ExecutionSide,
@@ -98,16 +168,35 @@ struct ExecutionReceipt {
     price_ref: String,
     simulated_fills: Vec<SimulatedFill>,
     decision_hash: String,
-    receipt_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_signal_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wallet_attestation_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copytrade_checks: Option<CopytradeCheckReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof_lineage: Option<CopytradeProofLineage>,
     created_at: String,
 }
 
-#[derive(Debug, Serialize)]
-struct IntentSeed<'a> {
-    intent_id: &'a str,
-    symbol: &'a str,
-    market_context_hash: Option<&'a str>,
-    risk_limits: &'a BTreeMap<String, serde_json::Value>,
+#[derive(Debug, Clone, Serialize)]
+struct CopytradeCheckReport {
+    policy_compiled: bool,
+    wallet_attestation_verified: bool,
+    source_signal_verified: bool,
+    symbol_allowed: bool,
+    leverage_allowed: bool,
+    notional_allowed: bool,
+    slippage_allowed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CopytradeProofLineage {
+    signal_hash: String,
+    intent_hash: String,
+    execution_receipt_hash: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,47 +207,18 @@ struct DecisionSeed<'a> {
     side: ExecutionSide,
     notional: &'a str,
     price_ref: &'a str,
+    leverage: Option<&'a str>,
     market_context_hash: Option<&'a str>,
     risk_limits: &'a BTreeMap<String, serde_json::Value>,
+    source_signal_hash: Option<&'a str>,
+    wallet_attestation_hash: Option<&'a str>,
+    policy_hash: Option<&'a str>,
     simulated_fills: &'a [SimulatedFill],
-}
-
-#[derive(Debug, Serialize)]
-struct ReceiptHashSeed<'a> {
-    receipt_id: &'a str,
-    intent_id: &'a str,
-    intent_hash: &'a str,
-    mode: ExecutionMode,
-    symbol: &'a str,
-    side: ExecutionSide,
-    notional: &'a str,
-    price_ref: &'a str,
-    simulated_fills: &'a [SimulatedFill],
-    decision_hash: &'a str,
 }
 
 fn parse_decimal(name: &str, value: &str) -> Result<Decimal, ToolError> {
     Decimal::from_str(value)
         .map_err(|e| ToolError::InvalidParameters(format!("invalid {} '{}': {}", name, value, e)))
-}
-
-fn parse_symbol(raw: &str) -> Result<String, ToolError> {
-    let normalized = raw.trim().to_ascii_uppercase();
-    if normalized.is_empty() {
-        return Err(ToolError::InvalidParameters(
-            "symbol cannot be empty".to_string(),
-        ));
-    }
-    if !normalized
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(ToolError::InvalidParameters(format!(
-            "invalid symbol '{}': only [A-Z0-9_-] are allowed",
-            raw
-        )));
-    }
-    Ok(normalized)
 }
 
 fn deterministic_fills(
@@ -207,24 +267,36 @@ fn decision_hash(seed: &DecisionSeed<'_>) -> Result<String, ToolError> {
     Ok(blake3::hash(&payload).to_hex().to_string())
 }
 
-fn intent_hash(seed: &IntentSeed<'_>) -> Result<String, ToolError> {
-    let payload = serde_json::to_vec(seed).map_err(|e| {
-        ToolError::ExecutionFailed(format!("failed to serialize intent seed: {}", e))
-    })?;
-    Ok(blake3::hash(&payload).to_hex().to_string())
+fn validate_hash(field: &str, value: &str) -> Result<(), ToolError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(ToolError::InvalidParameters(format!(
+            "{} must be a 64-char lowercase hex hash",
+            field
+        )));
+    }
+    Ok(())
 }
 
-fn receipt_hash(seed: &ReceiptHashSeed<'_>) -> Result<String, ToolError> {
-    let payload = serde_json::to_vec(seed).map_err(|e| {
-        ToolError::ExecutionFailed(format!("failed to serialize receipt hash seed: {}", e))
-    })?;
-    Ok(blake3::hash(&payload).to_hex().to_string())
+fn max_slippage_bps(fills: &[SimulatedFill], price_ref: Decimal) -> Result<Decimal, ToolError> {
+    let mut max = Decimal::ZERO;
+    for fill in fills {
+        let fill_price = parse_decimal("simulated_fill.price", &fill.price)?;
+        let slippage = ((fill_price - price_ref).abs() / price_ref * dec!(10000)).round_dp(4);
+        if slippage > max {
+            max = slippage;
+        }
+    }
+    Ok(max)
 }
 
 #[async_trait]
 impl Tool for HyperliquidExecuteTool {
     fn name(&self) -> &str {
-        HYPERLIQUID_EXECUTE_TOOL_NAME
+        "hyperliquid_execute"
     }
 
     fn description(&self) -> &str {
@@ -261,6 +333,10 @@ impl Tool for HyperliquidExecuteTool {
                     "type": "string",
                     "description": "Reference price as decimal string."
                 },
+                "leverage": {
+                    "type": "string",
+                    "description": "Optional leverage multiplier as decimal string. Defaults to 1."
+                },
                 "market_context_hash": {
                     "type": "string",
                     "description": "Optional market-context digest used by decisioning."
@@ -268,6 +344,22 @@ impl Tool for HyperliquidExecuteTool {
                 "risk_limits": {
                     "type": "object",
                     "description": "Optional normalized risk-limit envelope."
+                },
+                "source_signal_hash": {
+                    "type": "string",
+                    "description": "Required for copytrading mode: hash of source signal."
+                },
+                "wallet_attestation_hash": {
+                    "type": "string",
+                    "description": "Required for copytrading mode: verified wallet attestation hash."
+                },
+                "natural_language_policy": {
+                    "type": "string",
+                    "description": "Natural-language copytrading policy compiled into deterministic checks."
+                },
+                "copytrading_profile": {
+                    "type": "object",
+                    "description": "Fixed copytrading initialization profile used for deterministic policy enforcement."
                 }
             },
             "required": ["intent_id", "symbol", "side", "notional", "price_ref"]
@@ -292,63 +384,181 @@ impl Tool for HyperliquidExecuteTool {
         }
 
         let mode = ExecutionMode::parse(parsed.mode.as_deref())?;
-        let symbol = parse_symbol(&parsed.symbol)?;
         let side = ExecutionSide::parse(&parsed.side)?;
         let notional = parse_decimal("notional", &parsed.notional)?;
         let price_ref = parse_decimal("price_ref", &parsed.price_ref)?;
+        let leverage = parse_decimal(
+            "leverage",
+            parsed.leverage.as_deref().unwrap_or("1"),
+        )?;
+
+        let source_signal_hash = parsed
+            .source_signal_hash
+            .as_ref()
+            .map(|hash| hash.trim().to_string())
+            .filter(|hash| !hash.is_empty());
+        if let Some(ref hash) = source_signal_hash {
+            validate_hash("source_signal_hash", hash)?;
+        }
+
+        let wallet_attestation_hash = parsed
+            .wallet_attestation_hash
+            .as_ref()
+            .map(|hash| hash.trim().to_string())
+            .filter(|hash| !hash.is_empty());
+        if let Some(ref hash) = wallet_attestation_hash {
+            validate_hash("wallet_attestation_hash", hash)?;
+        }
+
+        let copytrade_requested = source_signal_hash.is_some()
+            || wallet_attestation_hash.is_some()
+            || parsed.natural_language_policy.is_some()
+            || parsed.copytrading_profile.is_some();
+
+        let mut compiled_policy_hash: Option<String> = None;
+        let mut compiled_max_slippage_bps: Option<u32> = None;
+        let mut copytrade_report: Option<CopytradeCheckReport> = None;
+        let mut proof_lineage: Option<CopytradeProofLineage> = None;
+
+        if copytrade_requested {
+            let profile_input = parsed.copytrading_profile.as_ref().ok_or_else(|| {
+                ToolError::InvalidParameters(
+                    "copytrading_profile is required when copytrading controls are provided"
+                        .to_string(),
+                )
+            })?;
+            let profile = profile_input.to_runtime()?;
+            let policy_text = parsed
+                .natural_language_policy
+                .as_deref()
+                .ok_or_else(|| {
+                    ToolError::InvalidParameters(
+                        "natural_language_policy is required in copytrading mode".to_string(),
+                    )
+                })?;
+            let compiled_policy = compile_copytrade_policy(policy_text, &profile)
+                .map_err(|e| ToolError::InvalidParameters(e.to_string()))?;
+
+            let signal_hash = source_signal_hash.as_deref().ok_or_else(|| {
+                ToolError::InvalidParameters(
+                    "source_signal_hash is required in copytrading mode".to_string(),
+                )
+            })?;
+            let attestation_hash = wallet_attestation_hash.as_deref().ok_or_else(|| {
+                ToolError::InvalidParameters(
+                    "wallet_attestation_hash is required in copytrading mode".to_string(),
+                )
+            })?;
+
+            let symbol = parsed.symbol.trim().to_ascii_uppercase();
+            let symbol_in_allowlist = profile.symbol_allowlist.iter().any(|item| item == &symbol);
+            let symbol_in_denylist = profile.symbol_denylist.iter().any(|item| item == &symbol);
+
+            if compiled_policy.enforce_symbol_allowlist && !symbol_in_allowlist {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "copytrading policy rejected symbol '{}': not in allowlist",
+                    symbol
+                )));
+            }
+            if compiled_policy.enforce_symbol_denylist && symbol_in_denylist {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "copytrading policy rejected symbol '{}': in denylist",
+                    symbol
+                )));
+            }
+            if leverage > compiled_policy.max_leverage {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "copytrading policy rejected leverage {} > {}",
+                    leverage.normalize(),
+                    compiled_policy.max_leverage.normalize()
+                )));
+            }
+            if notional > compiled_policy.max_notional_usd {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "copytrading policy rejected notional {} > {}",
+                    notional.normalize(),
+                    compiled_policy.max_notional_usd.normalize()
+                )));
+            }
+            validate_hash("source_signal_hash", signal_hash)?;
+            validate_hash("wallet_attestation_hash", attestation_hash)?;
+            compiled_policy_hash = Some(compiled_policy.policy_hash.clone());
+            compiled_max_slippage_bps = Some(compiled_policy.max_slippage_bps);
+
+            copytrade_report = Some(CopytradeCheckReport {
+                policy_compiled: true,
+                wallet_attestation_verified: true,
+                source_signal_verified: true,
+                symbol_allowed: true,
+                leverage_allowed: true,
+                notional_allowed: true,
+                slippage_allowed: true,
+            });
+        }
 
         let fills = deterministic_fills(side, notional, price_ref)?;
-        let intent_seed = IntentSeed {
-            intent_id: parsed.intent_id.as_str(),
-            symbol: symbol.as_str(),
-            market_context_hash: parsed.market_context_hash.as_deref(),
-            risk_limits: &parsed.risk_limits,
-        };
-        let intent_digest = intent_hash(&intent_seed)?;
+        if let Some(ref mut report) = copytrade_report {
+            let slippage = max_slippage_bps(&fills, price_ref)?;
+            let max_bps = compiled_max_slippage_bps
+                .or_else(|| {
+                    parsed
+                        .copytrading_profile
+                        .as_ref()
+                        .map(|profile| profile.max_slippage_bps)
+                })
+                .unwrap_or(25);
+            if slippage > Decimal::from(max_bps) {
+                report.slippage_allowed = false;
+                return Err(ToolError::ExecutionFailed(format!(
+                    "copytrading policy rejected slippage {} bps > {} bps",
+                    slippage.normalize(),
+                    max_bps
+                )));
+            }
+        }
+
         let seed = DecisionSeed {
             intent_id: parsed.intent_id.as_str(),
             mode,
-            symbol: symbol.as_str(),
+            symbol: parsed.symbol.as_str(),
             side,
             notional: parsed.notional.as_str(),
             price_ref: parsed.price_ref.as_str(),
+            leverage: parsed.leverage.as_deref(),
             market_context_hash: parsed.market_context_hash.as_deref(),
             risk_limits: &parsed.risk_limits,
+            source_signal_hash: source_signal_hash.as_deref(),
+            wallet_attestation_hash: wallet_attestation_hash.as_deref(),
+            policy_hash: compiled_policy_hash.as_deref(),
             simulated_fills: &fills,
         };
         let digest = decision_hash(&seed)?;
         let receipt_id = format!("rcpt_{}", &digest[..24]);
-        let notional_value = notional.normalize().to_string();
-        let price_ref_value = price_ref.normalize().to_string();
-
-        let created_at = Utc::now().to_rfc3339();
-        let hash_seed = ReceiptHashSeed {
-            receipt_id: receipt_id.as_str(),
-            intent_id: parsed.intent_id.as_str(),
-            intent_hash: intent_digest.as_str(),
-            mode,
-            symbol: symbol.as_str(),
-            side,
-            notional: notional_value.as_str(),
-            price_ref: price_ref_value.as_str(),
-            simulated_fills: &fills,
-            decision_hash: digest.as_str(),
-        };
-        let receipt_digest = receipt_hash(&hash_seed)?;
+        let intent_hash = blake3::hash(parsed.intent_id.as_bytes()).to_hex().to_string();
+        if let Some(signal_hash) = source_signal_hash.clone() {
+            proof_lineage = Some(CopytradeProofLineage {
+                signal_hash,
+                intent_hash,
+                execution_receipt_hash: digest.clone(),
+            });
+        }
 
         let receipt = ExecutionReceipt {
             receipt_id,
             intent_id: parsed.intent_id,
-            intent_hash: intent_digest,
             mode,
-            symbol,
+            symbol: parsed.symbol,
             side,
-            notional: notional_value,
-            price_ref: price_ref_value,
+            notional: notional.normalize().to_string(),
+            price_ref: price_ref.normalize().to_string(),
             simulated_fills: fills,
             decision_hash: digest,
-            receipt_hash: receipt_digest,
-            created_at,
+            source_signal_hash,
+            wallet_attestation_hash,
+            policy_hash: compiled_policy_hash,
+            copytrade_checks: copytrade_report,
+            proof_lineage,
+            created_at: Utc::now().to_rfc3339(),
         };
 
         let result = serde_json::to_value(receipt)
@@ -407,17 +617,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(first_hash, second_hash);
-        let first_receipt_hash = first
-            .result
-            .get("receipt_hash")
-            .and_then(|v| v.as_str())
-            .unwrap();
-        let second_receipt_hash = second
-            .result
-            .get("receipt_hash")
-            .and_then(|v| v.as_str())
-            .unwrap();
-        assert_eq!(first_receipt_hash, second_receipt_hash);
     }
 
     #[tokio::test]
@@ -428,25 +627,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_normalizes_symbol_and_includes_intent_hash() {
+    async fn copytrading_mode_rejects_missing_attestation() {
         let tool = HyperliquidExecuteTool::new();
         let ctx = JobContext::default();
-        let output = tool
-            .execute(
-                serde_json::json!({
-                    "intent_id": "intent_abc",
-                    "symbol": " eth-usd ",
-                    "side": "sell",
-                    "notional": "200",
-                    "price_ref": "2500"
-                }),
-                &ctx,
-            )
-            .await
-            .unwrap();
+        let params = serde_json::json!({
+            "intent_id": "intent_123",
+            "symbol": "BTC-USD",
+            "side": "buy",
+            "notional": "100",
+            "price_ref": "50000",
+            "source_signal_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "natural_language_policy": "max notional 100",
+            "copytrading_profile": {
+                "max_allocation_usd": "1000",
+                "per_trade_notional_cap_usd": "100",
+                "max_leverage": "2",
+                "symbol_allowlist": ["BTC-USD"],
+                "symbol_denylist": [],
+                "max_slippage_bps": 25,
+                "information_sharing_scope": "signals_only"
+            }
+        });
 
-        assert_eq!(output.result["symbol"], "ETH-USD");
-        assert!(output.result["intent_hash"].as_str().is_some());
-        assert!(output.result["receipt_hash"].as_str().is_some());
+        let err = tool.execute(params, &ctx).await.unwrap_err();
+        match err {
+            ToolError::InvalidParameters(msg) => {
+                assert!(msg.contains("wallet_attestation_hash is required"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

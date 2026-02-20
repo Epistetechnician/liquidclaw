@@ -60,8 +60,11 @@ use std::sync::Arc;
 use chrono::{NaiveDate, Utc};
 #[cfg(feature = "postgres")]
 use deadpool_postgres::Pool;
+use serde_json::json;
 use uuid::Uuid;
 
+use crate::agent::IntentAuditRecord;
+use crate::db::Database;
 use crate::error::WorkspaceError;
 
 /// Internal storage abstraction for Workspace.
@@ -77,6 +80,14 @@ enum WorkspaceStorage {
 }
 
 impl WorkspaceStorage {
+    fn database(&self) -> Option<Arc<dyn Database>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Repo(_) => None,
+            Self::Db(db) => Some(Arc::clone(db)),
+        }
+    }
+
     async fn get_document_by_path(
         &self,
         user_id: &str,
@@ -397,6 +408,45 @@ impl Workspace {
             Err(WorkspaceError::DocumentNotFound { .. }) => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// Persist an intent audit record for replay.
+    pub async fn persist_audit_record(
+        &self,
+        record: &IntentAuditRecord,
+    ) -> Result<(), WorkspaceError> {
+        let payload = record.workspace_document_payload();
+        let serialized =
+            serde_json::to_string_pretty(&payload).map_err(|err| WorkspaceError::SearchFailed {
+                reason: format!("audit serialization failed: {}", err),
+            })?;
+        self.write(record.workspace_document_path(), &serialized)
+            .await?;
+
+        if let Some(db) = self.storage.database() {
+            let settings_payload = json!({
+                "intent_id": record.intent_id,
+                "receipt_id": record.receipt_id,
+                "chain_hash": record.chain_hash,
+                "workspace_path": record.workspace_path,
+                "verification_status": record
+                    .verification_status
+                    .map(|status| status.as_str()),
+                "created_at": record.created_at,
+            });
+
+            db.set_setting(
+                &self.user_id,
+                IntentAuditRecord::SETTINGS_KEY,
+                &settings_payload,
+            )
+            .await
+            .map_err(|err| WorkspaceError::SearchFailed {
+                reason: format!("persisting audit settings failed: {}", err),
+            })?;
+        }
+
+        Ok(())
     }
 
     /// Delete a file.

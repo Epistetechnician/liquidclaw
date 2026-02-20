@@ -16,7 +16,10 @@ use secrecy::ExposeSecret;
 use uuid::Uuid;
 
 use crate::secrets::crypto::SecretsCrypto;
-use crate::secrets::types::{CreateSecretParams, DecryptedSecret, Secret, SecretError, SecretRef};
+use crate::secrets::types::{
+    CreateSecretParams, DecryptedSecret, Secret, SecretError, SecretRef,
+    VerificationJobCredentialRef,
+};
 
 /// Trait for secret storage operations.
 ///
@@ -59,6 +62,16 @@ pub trait SecretsStore: Send + Sync {
         secret_name: &str,
         allowed_secrets: &[String],
     ) -> Result<bool, SecretError>;
+
+    /// Resolve and decrypt verification credentials for Eigen jobs.
+    async fn get_verification_job_secret(
+        &self,
+        user_id: &str,
+        credential_ref: &VerificationJobCredentialRef,
+    ) -> Result<DecryptedSecret, SecretError> {
+        credential_ref.validate()?;
+        self.get_decrypted(user_id, &credential_ref.secret_name).await
+    }
 }
 
 /// PostgreSQL implementation of SecretsStore.

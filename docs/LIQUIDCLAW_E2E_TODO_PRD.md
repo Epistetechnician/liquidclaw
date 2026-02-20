@@ -386,6 +386,73 @@ Acceptance:
 
 - Public demo can be safely paused, reverted, and resumed with clear operator instructions.
 
+## WS-10: Copytrading Agent (A2A + Verifiable Signal Economy)
+
+### WS-10.1 Product Definition
+
+Description:
+- Mirror other agents' trades with natural-language policy controls and revenue sharing for data/signal providers.
+
+Problem:
+- Copytrading is opaque: signals drift, risk caps are not enforced, and execution proof is missing.
+
+Solution:
+- Use A2A protocol so a user initializes a copytrading agent with fixed operating parameters and explicit information-sharing rules with other agents at configured costs.
+
+Value Proposition:
+- Trustable mirroring with guardrails: no shadow trades, no overexposure, and auditable PnL.
+
+### WS-10.2 A2A Copytrading Control Plane
+
+- [ ] Define A2A message contracts for signal publication, policy negotiation, and execution intents.
+  - Files: `src/agent/intent.rs`, `src/agent/router.rs`, `src/channels/http.rs`, `../hyperClaw/app/api/liquidclaw/intents/route.ts`
+- [ ] Add fixed initialization profile for copytrading sessions:
+  - max allocation
+  - per-trade notional cap
+  - max leverage
+  - symbol allowlist/denylist
+  - slippage bounds
+  - information-sharing scope
+  - Files: `src/settings.rs`, `src/setup/wizard.rs`, `src/setup/README.md`
+- [ ] Compile natural-language policy controls into deterministic runtime policy checks before order simulation/execution.
+  - Files: `src/agent/router.rs`, `src/tools/hyperliquid.rs`, `src/agent/commands.rs`
+
+### WS-10.3 Signal Provider Revenue Sharing and Auditability
+
+- [ ] Introduce provider identity, signal attribution, and fee schedule records per mirrored action.
+  - Files: `src/db/*`, `src/workspace/*`, `../hyperClaw/lib/agentic-vault.ts`, `../hyperClaw/lib/vault.ts`
+- [ ] Persist revenue-share settlement receipts linked to each mirrored execution receipt.
+  - Files: `src/agent/intent.rs`, `src/agent/attestation.rs`, `../hyperClaw/app/api/fund/route.ts`
+- [ ] Expose PnL + attribution + fee splits in operator/user status surfaces.
+  - Files: `src/channels/web/server.rs`, `src/channels/web/types.rs`, `src/channels/repl.rs`
+
+### WS-10.4 Supermemory and EigenCompute Verifiability Stack
+
+- [ ] Add Supermemory-backed strategy context and signal memory with immutable versioned snapshots for replay.
+  - Files: `src/workspace/*`, `src/context/*`, `src/agent/*`
+- [ ] Add EigenCompute/EigenCloud verification jobs for mirrored execution proof generation and proof retrieval.
+  - Files: `src/agent/attestation.rs`, `src/secrets/store.rs`, `src/secrets/types.rs`
+- [ ] Enforce deterministic proof lineage for copytrading:
+  - signal hash -> intent hash -> execution receipt hash -> verification record hash -> settlement hash
+  - Files: `src/agent/intent.rs`, `src/db/*`, `src/workspace/*`
+
+Acceptance:
+
+- Copytrading execution only proceeds when source signal, wallet attestation, and policy checks all pass.
+- Every mirrored trade exposes end-to-end proof lineage and attributable PnL/revenue split records.
+- Supermemory snapshots and EigenCompute/EigenCloud verification artifacts are replayable for independent audit.
+
+## Idea #39: Attested Vault Strategies on EigenCompute
+
+Problem:
+- Trading vault strategies are opaque and unverifiable on existing platforms.
+
+Solution:
+- Run vault strategies in EigenCompute with attested execution on Hyperliquid.
+
+Value Proposition:
+- Verifiable, transparent vault strategies for DeFi traders.
+
 ## 6. Definition of Done (End-to-End)
 
 1. `liquidclaw onboard` configures all trading and verification prerequisites without manual DB edits.

@@ -13,10 +13,13 @@
 //! 10. Verification backend
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 #[cfg(feature = "postgres")]
 use deadpool_postgres::{Config as PoolConfig, Runtime};
+use rand::RngCore;
+use rand::rngs::OsRng;
 use secrecy::{ExposeSecret, SecretString};
 #[cfg(feature = "postgres")]
 use tokio_postgres::NoTls;
@@ -1547,6 +1550,7 @@ impl SetupWizard {
 
         if confirm("Keep current Hyperliquid runtime profile?", true).map_err(SetupError::Io)? {
             print_success("Keeping existing Hyperliquid runtime profile");
+            self.step_copytrading_profile()?;
             return Ok(());
         }
 
@@ -1739,12 +1743,178 @@ impl SetupWizard {
             "Hyperliquid runtime set to {} / {}",
             network, paper_live_policy
         ));
+        self.step_copytrading_profile()?;
+        Ok(())
+    }
+
+    /// WS-10: fixed copytrading initialization profile.
+    fn step_copytrading_profile(&mut self) -> Result<(), SetupError> {
+        print_info("Configure copytrading initialization guardrails.");
+        print_info("These controls compile into deterministic checks before mirrored execution.");
+        println!();
+
+        let current = &self.settings.copytrading;
+        print_info(&format!(
+            "Current copy profile: allocation={} USD, per_trade_cap={} USD, leverage={}x, slippage={} bps",
+            current.max_allocation_usd,
+            current.per_trade_notional_cap_usd,
+            current.max_leverage,
+            current.max_slippage_bps
+        ));
+        println!();
+
+        if confirm("Keep current copytrading profile?", true).map_err(SetupError::Io)? {
+            print_success("Keeping existing copytrading profile");
+            return Ok(());
+        }
+
+        let mut max_allocation_usd = current.max_allocation_usd;
+        loop {
+            let raw = optional_input(
+                "Max mirrored allocation (USD)",
+                Some(&format!("default: {}", max_allocation_usd)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+            match parse_positive_u64(&raw, "Max mirrored allocation (USD)") {
+                Ok(value) => {
+                    max_allocation_usd = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut per_trade_notional_cap_usd = current.per_trade_notional_cap_usd;
+        loop {
+            let raw = optional_input(
+                "Per-trade notional cap (USD)",
+                Some(&format!("default: {}", per_trade_notional_cap_usd)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+            match parse_positive_u64(&raw, "Per-trade notional cap (USD)") {
+                Ok(value) => {
+                    per_trade_notional_cap_usd = value;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut max_leverage = current.max_leverage;
+        loop {
+            let raw = optional_input(
+                "Max leverage multiplier",
+                Some(&format!("default: {}", max_leverage)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+            match parse_positive_u64(&raw, "Max leverage multiplier") {
+                Ok(value) => {
+                    max_leverage = value as u32;
+                    break;
+                }
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let symbol_allowlist = parse_symbol_list(
+            optional_input(
+                "Symbol allowlist (comma-separated, required)",
+                Some(&format!(
+                    "default: {}",
+                    current.symbol_allowlist.join(",")
+                )),
+            )
+            .map_err(SetupError::Io)?
+            .as_deref(),
+            &current.symbol_allowlist,
+            true,
+        )?;
+
+        let symbol_denylist = parse_symbol_list(
+            optional_input(
+                "Symbol denylist (comma-separated, optional)",
+                Some(&format!(
+                    "default: {}",
+                    current.symbol_denylist.join(",")
+                )),
+            )
+            .map_err(SetupError::Io)?
+            .as_deref(),
+            &current.symbol_denylist,
+            false,
+        )?;
+
+        let mut max_slippage_bps = current.max_slippage_bps;
+        loop {
+            let raw = optional_input(
+                "Max slippage (bps)",
+                Some(&format!("default: {}", max_slippage_bps)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+            match parse_non_negative_u32(&raw, "Max slippage (bps)") {
+                Ok(value) if value > 0 => {
+                    max_slippage_bps = value;
+                    break;
+                }
+                Ok(_) => print_error("Max slippage (bps) must be greater than zero."),
+                Err(message) => print_error(&message),
+            }
+        }
+
+        let mut information_sharing_scope = current.information_sharing_scope.clone();
+        loop {
+            let raw = optional_input(
+                "Information-sharing scope (none/signals_only/signals_and_execution/full_audit)",
+                Some(&format!("default: {}", information_sharing_scope)),
+            )
+            .map_err(SetupError::Io)?;
+            let Some(raw) = raw else {
+                break;
+            };
+            match normalize_information_sharing_scope(&raw) {
+                Some(scope) => {
+                    information_sharing_scope = scope;
+                    break;
+                }
+                None => print_error(
+                    "Invalid scope. Expected: none, signals_only, signals_and_execution, or full_audit.",
+                ),
+            }
+        }
+
+        self.settings.copytrading.max_allocation_usd = max_allocation_usd;
+        self.settings.copytrading.per_trade_notional_cap_usd = per_trade_notional_cap_usd;
+        self.settings.copytrading.max_leverage = max_leverage;
+        self.settings.copytrading.symbol_allowlist = symbol_allowlist;
+        self.settings.copytrading.symbol_denylist = symbol_denylist;
+        self.settings.copytrading.max_slippage_bps = max_slippage_bps;
+        self.settings.copytrading.information_sharing_scope = information_sharing_scope.clone();
+
+        print_success(&format!(
+            "Copytrading profile set (allocation={} USD, per_trade_cap={} USD, leverage={}x, sharing={})",
+            max_allocation_usd,
+            per_trade_notional_cap_usd,
+            max_leverage,
+            information_sharing_scope
+        ));
         Ok(())
     }
 
     /// Step 9: Wallet and vault policy configuration.
     fn step_wallet_vault_policy(&mut self) -> Result<(), SetupError> {
-        print_info("Configure wallet custody mode and risk guardrails.");
+        print_info("Configure wallet custody mode, wallet provisioning, and risk guardrails.");
         print_info("Conservative defaults: operator wallet, 1000 USD max position, 2x leverage.");
         println!();
 
@@ -1753,6 +1923,17 @@ impl SetupWizard {
             .unwrap_or_else(|| "operator_wallet".to_string());
         let current_kill_behavior = normalize_kill_switch_behavior(&current.kill_switch_behavior)
             .unwrap_or_else(|| "pause_agent".to_string());
+        let current_policy_complete = validate_wallet_policy_requirements(
+            &current_custody,
+            current.operator_wallet_address.as_deref(),
+            current.user_wallet_address.as_deref(),
+        )
+        .is_ok()
+            && current
+                .vault_address
+                .as_deref()
+                .map(is_hex_wallet_address)
+                .unwrap_or(true);
 
         print_info(&format!(
             "Current policy: custody={}, max_position={} USD, leverage={}x, kill_switch={}",
@@ -1763,45 +1944,42 @@ impl SetupWizard {
         ));
         println!();
 
-        if confirm("Keep current wallet and vault policy?", true).map_err(SetupError::Io)? {
-            print_success("Keeping existing wallet and vault policy");
-            return Ok(());
-        }
-
-        let mut custody_mode = current_custody;
-        loop {
-            let raw = optional_input(
-                "Custody mode (operator_wallet/user_wallet/dual_mode)",
-                Some(&format!("default: {}", custody_mode)),
-            )
-            .map_err(SetupError::Io)?;
-            let Some(raw) = raw else {
-                break;
-            };
-
-            match normalize_custody_mode(&raw) {
-                Some(normalized) => {
-                    custody_mode = normalized;
-                    break;
-                }
-                None => {
-                    print_error(
-                        "Invalid custody mode. Expected: operator_wallet, user_wallet, or dual_mode.",
-                    );
-                }
+        if current_policy_complete {
+            if confirm("Keep current wallet and vault policy?", true).map_err(SetupError::Io)? {
+                print_success("Keeping existing wallet and vault policy");
+                return Ok(());
             }
+        } else {
+            print_info(
+                "Current policy is incomplete for the selected custody mode and cannot be kept.",
+            );
+            println!();
         }
+
+        let custody_options = [
+            "operator_wallet - operator-controlled wallet",
+            "user_wallet - user-controlled wallet",
+            "dual_mode - operator + user wallets",
+        ];
+        let custody_choice =
+            select_one("Select custody mode:", &custody_options).map_err(SetupError::Io)?;
+        let custody_mode = match custody_choice {
+            0 => "operator_wallet".to_string(),
+            1 => "user_wallet".to_string(),
+            2 => "dual_mode".to_string(),
+            _ => current_custody,
+        };
 
         let operator_required = custody_mode == "operator_wallet" || custody_mode == "dual_mode";
         let user_required = custody_mode == "user_wallet" || custody_mode == "dual_mode";
 
-        let operator_wallet_address = prompt_wallet_address(
-            "Operator wallet address (0x...)",
+        let operator_wallet_address = prompt_wallet_address_with_provisioning(
+            "Operator",
             current.operator_wallet_address.as_deref(),
             operator_required,
         )?;
-        let user_wallet_address = prompt_wallet_address(
-            "User wallet address (0x...)",
+        let user_wallet_address = prompt_wallet_address_with_provisioning(
+            "User",
             current.user_wallet_address.as_deref(),
             user_required,
         )?;
@@ -2341,6 +2519,27 @@ impl SetupWizard {
         println!("    - API: {}", runtime_api);
         println!("    - WS: {}", runtime_ws);
 
+        let copy = &self.settings.copytrading;
+        let sharing_scope = normalize_information_sharing_scope(&copy.information_sharing_scope)
+            .unwrap_or_else(|| "signals_only".to_string());
+        println!(
+            "  Copytrading Profile: allocation={} USD, per_trade_cap={} USD, leverage={}x, slippage={} bps",
+            copy.max_allocation_usd,
+            copy.per_trade_notional_cap_usd,
+            copy.max_leverage,
+            copy.max_slippage_bps
+        );
+        println!(
+            "    - Sharing scope: {}, allowlist={}, denylist={}",
+            sharing_scope,
+            copy.symbol_allowlist.join(","),
+            if copy.symbol_denylist.is_empty() {
+                "-".to_string()
+            } else {
+                copy.symbol_denylist.join(",")
+            }
+        );
+
         let wallet = &self.settings.wallet_vault_policy;
         let custody_mode = normalize_custody_mode(&wallet.custody_mode)
             .unwrap_or_else(|| "operator_wallet".to_string());
@@ -2473,6 +2672,40 @@ fn normalize_eigencloud_auth_scheme(value: &str) -> Option<String> {
     }
 }
 
+fn normalize_information_sharing_scope(value: &str) -> Option<String> {
+    match normalize_variant(value).as_str() {
+        "none" => Some("none".to_string()),
+        "signals" | "signals_only" => Some("signals_only".to_string()),
+        "signals_and_execution" | "signals_execution" | "execution" => {
+            Some("signals_and_execution".to_string())
+        }
+        "full" | "full_audit" => Some("full_audit".to_string()),
+        _ => None,
+    }
+}
+
+fn parse_symbol_list(
+    raw: Option<&str>,
+    current: &[String],
+    required: bool,
+) -> Result<Vec<String>, SetupError> {
+    let parsed = match raw {
+        Some(value) => value
+            .split(',')
+            .map(|symbol| symbol.trim().to_ascii_uppercase())
+            .filter(|symbol| !symbol.is_empty())
+            .collect::<Vec<_>>(),
+        None => current.to_vec(),
+    };
+
+    if required && parsed.is_empty() {
+        return Err(SetupError::Config(
+            "At least one symbol is required in allowlist".to_string(),
+        ));
+    }
+    Ok(parsed)
+}
+
 fn default_hyperliquid_api_base_url(network: &str) -> &'static str {
     match normalize_hyperliquid_network(network).as_deref() {
         Some("mainnet") => "https://api.hyperliquid.xyz",
@@ -2517,6 +2750,21 @@ fn mask_wallet_address(value: &str) -> String {
     let prefix: String = chars.iter().take(6).collect();
     let suffix: String = chars.iter().skip(chars.len() - 4).collect();
     format!("{prefix}...{suffix}")
+}
+
+fn to_hex_prefixed(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(2 + bytes.len() * 2);
+    output.push_str("0x");
+    for byte in bytes {
+        let _ = write!(&mut output, "{:02x}", byte);
+    }
+    output
+}
+
+fn generate_wallet_address() -> String {
+    let mut bytes = [0u8; 20];
+    OsRng.fill_bytes(&mut bytes);
+    to_hex_prefixed(&bytes)
 }
 
 fn parse_positive_u64(raw: &str, field: &str) -> Result<u64, String> {
@@ -2604,7 +2852,9 @@ fn prompt_wallet_address(
     current: Option<&str>,
     required: bool,
 ) -> Result<Option<String>, SetupError> {
-    let hint = current
+    let current_valid = current.filter(|value| is_hex_wallet_address(value));
+
+    let hint = current_valid
         .map(mask_wallet_address)
         .map(|masked| format!("current: {}", masked))
         .unwrap_or_else(|| {
@@ -2618,20 +2868,20 @@ fn prompt_wallet_address(
     loop {
         let raw = optional_input(label, Some(&hint)).map_err(SetupError::Io)?;
         let Some(raw) = raw else {
-            if required && current.is_none() {
+            if required && current_valid.is_none() {
                 print_error("This address is required for the selected custody mode.");
                 continue;
             }
-            return Ok(current.map(|v| v.to_string()));
+            return Ok(current_valid.map(|v| v.to_string()));
         };
 
         let candidate = raw.trim();
         if candidate.is_empty() {
-            if required && current.is_none() {
+            if required && current_valid.is_none() {
                 print_error("This address is required for the selected custody mode.");
                 continue;
             }
-            return Ok(current.map(|v| v.to_string()));
+            return Ok(current_valid.map(|v| v.to_string()));
         }
 
         if !is_hex_wallet_address(candidate) {
@@ -2640,6 +2890,50 @@ fn prompt_wallet_address(
         }
 
         return Ok(Some(candidate.to_string()));
+    }
+}
+
+fn prompt_wallet_address_with_provisioning(
+    role_label: &str,
+    current: Option<&str>,
+    required: bool,
+) -> Result<Option<String>, SetupError> {
+    let current_valid = current.filter(|value| is_hex_wallet_address(value));
+    let mut options = Vec::new();
+    if current_valid.is_some() {
+        options.push("Keep current wallet address");
+    }
+    options.push("Add existing wallet address");
+    options.push("Create new wallet locally");
+    if !required {
+        options.push("Skip for now");
+    }
+
+    let choice =
+        select_one(&format!("{role_label} wallet setup:"), &options).map_err(SetupError::Io)?;
+    match options.get(choice).copied() {
+        Some("Keep current wallet address") => Ok(current_valid.map(|value| value.to_string())),
+        Some("Add existing wallet address") => prompt_wallet_address(
+            &format!("{role_label} wallet address (0x...)"),
+            current_valid,
+            required,
+        ),
+        Some("Create new wallet locally") => {
+            let address = generate_wallet_address();
+            print_success(&format!(
+                "Generated {} wallet address: {}",
+                role_label.to_ascii_lowercase(),
+                mask_wallet_address(&address)
+            ));
+            print_info(
+                "This generated address is suitable for local paper-mode setup. Replace with a real funded wallet before live trading.",
+            );
+            Ok(Some(address))
+        }
+        Some("Skip for now") => Ok(None),
+        _ => Err(SetupError::Config(
+            "Invalid wallet provisioning choice".to_string(),
+        )),
     }
 }
 
@@ -3179,6 +3473,15 @@ mod tests {
             Some("api_key".to_string())
         );
         assert_eq!(normalize_eigencloud_auth_scheme("oauth"), None);
+        assert_eq!(
+            normalize_information_sharing_scope("signals"),
+            Some("signals_only".to_string())
+        );
+        assert_eq!(
+            normalize_information_sharing_scope("full"),
+            Some("full_audit".to_string())
+        );
+        assert_eq!(normalize_information_sharing_scope("invalid"), None);
     }
 
     #[test]
@@ -3259,6 +3562,12 @@ mod tests {
         assert!(is_hex_wallet_address(address));
         assert!(!is_hex_wallet_address("0x1234"));
         assert_eq!(mask_wallet_address(address), "0x1234...5678");
+    }
+
+    #[test]
+    fn test_generate_wallet_address_outputs_valid_hex_value() {
+        let address = generate_wallet_address();
+        assert!(is_hex_wallet_address(&address));
     }
 
     #[test]

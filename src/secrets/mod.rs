@@ -71,7 +71,7 @@ pub use store::PostgresSecretsStore;
 pub use store::SecretsStore;
 pub use types::{
     CreateSecretParams, CredentialLocation, CredentialMapping, DecryptedSecret, Secret,
-    SecretError, SecretRef,
+    SecretError, SecretRef, VerificationJobCredentialRef, VerificationJobProvider,
 };
 
 #[cfg(test)]

@@ -11,13 +11,13 @@ use deadpool_postgres::Pool;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::agent::BrokenTool;
 use crate::agent::routine::{Routine, RoutineRun, RunStatus};
+use crate::agent::{BrokenTool, IntentAuditRecord, VerificationStatus};
 use crate::config::DatabaseConfig;
 use crate::context::{ActionRecord, JobContext, JobState};
 use crate::db::{
-    ConversationStore, Database, JobStore, RoutineStore, SandboxStore, SettingsStore,
-    ToolFailureStore, WorkspaceStore,
+    ConversationStore, Database, IntentAuditStore, JobStore, RoutineStore, SandboxStore,
+    SettingsStore, ToolFailureStore, WorkspaceStore,
 };
 use crate::error::{DatabaseError, WorkspaceError};
 use crate::history::{
@@ -27,6 +27,8 @@ use crate::history::{
 use crate::workspace::{
     MemoryChunk, MemoryDocument, Repository, SearchConfig, SearchResult, WorkspaceEntry,
 };
+use serde_json::json;
+use tokio_postgres::Row;
 
 /// PostgreSQL database backend.
 ///
@@ -639,5 +641,178 @@ impl WorkspaceStore for PgBackend {
         self.repo
             .hybrid_search(user_id, agent_id, query, embedding, config)
             .await
+    }
+}
+
+impl PgBackend {
+    async fn ensure_intent_audit_table(
+        &self,
+        conn: &deadpool_postgres::Object,
+    ) -> Result<(), DatabaseError> {
+        conn.batch_execute(
+            r#"
+            CREATE TABLE IF NOT EXISTS intent_audit_records (
+                intent_id UUID PRIMARY KEY,
+                agent_id UUID,
+                user_id TEXT NOT NULL,
+                intent_hash TEXT NOT NULL,
+                receipt_id UUID NOT NULL,
+                receipt_hash TEXT NOT NULL,
+                verification_id UUID,
+                verification_hash TEXT,
+                verification_status TEXT,
+                chain_hash TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_intent_audit_user ON intent_audit_records(user_id);
+            CREATE INDEX IF NOT EXISTS idx_intent_audit_chain ON intent_audit_records(chain_hash);
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    fn row_to_intent_audit_record(row: &Row) -> IntentAuditRecord {
+        let verification_status = row
+            .get::<_, Option<String>>("verification_status")
+            .and_then(|value| VerificationStatus::from_str(&value));
+
+        IntentAuditRecord {
+            intent_id: row.get("intent_id"),
+            agent_id: row.get("agent_id"),
+            user_id: row.get("user_id"),
+            intent_hash: row.get("intent_hash"),
+            receipt_id: row.get("receipt_id"),
+            receipt_hash: row.get("receipt_hash"),
+            verification_id: row.get("verification_id"),
+            verification_hash: row.get("verification_hash"),
+            verification_status,
+            workspace_path: row.get("workspace_path"),
+            chain_hash: row.get("chain_hash"),
+            created_at: row.get("created_at"),
+        }
+    }
+}
+
+#[async_trait]
+impl IntentAuditStore for PgBackend {
+    async fn persist_intent_audit_record(
+        &self,
+        record: &IntentAuditRecord,
+    ) -> Result<(), DatabaseError> {
+        let conn = self.store.conn().await?;
+        self.ensure_intent_audit_table(&conn).await?;
+
+        let verification_status = record.verification_status.map(|status| status.as_str());
+        conn.execute(
+            r#"
+            INSERT INTO intent_audit_records (
+                intent_id,
+                agent_id,
+                user_id,
+                intent_hash,
+                receipt_id,
+                receipt_hash,
+                verification_id,
+                verification_hash,
+                verification_status,
+                chain_hash,
+                workspace_path,
+                created_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            ON CONFLICT (intent_id) DO UPDATE SET
+                agent_id = EXCLUDED.agent_id,
+                intent_hash = EXCLUDED.intent_hash,
+                receipt_id = EXCLUDED.receipt_id,
+                receipt_hash = EXCLUDED.receipt_hash,
+                verification_id = EXCLUDED.verification_id,
+                verification_hash = EXCLUDED.verification_hash,
+                verification_status = EXCLUDED.verification_status,
+                chain_hash = EXCLUDED.chain_hash,
+                workspace_path = EXCLUDED.workspace_path,
+                created_at = EXCLUDED.created_at
+            "#,
+            &[
+                &record.intent_id,
+                &record.agent_id,
+                &record.user_id,
+                &record.intent_hash,
+                &record.receipt_id,
+                &record.receipt_hash,
+                &record.verification_id,
+                &record.verification_hash,
+                &verification_status,
+                &record.chain_hash,
+                &record.workspace_path,
+                &record.created_at,
+            ],
+        )
+        .await?;
+
+        let settings_payload = json!({
+            "intent_id": record.intent_id,
+            "receipt_id": record.receipt_id,
+            "chain_hash": record.chain_hash,
+            "workspace_path": record.workspace_path,
+            "verification_status": verification_status,
+            "created_at": record.created_at,
+        });
+
+        conn.execute(
+            r#"
+            INSERT INTO settings (user_id, key, value, updated_at)
+            VALUES ($1, $2, $3, NOW())
+            ON CONFLICT (user_id, key) DO UPDATE SET
+                value = EXCLUDED.value,
+                updated_at = NOW()
+            "#,
+            &[
+                &record.user_id,
+                &IntentAuditRecord::SETTINGS_KEY,
+                &settings_payload,
+            ],
+        )
+        .await?;
+
+        Ok(())
+    }
+
+    async fn get_intent_audit_record(
+        &self,
+        intent_id: Uuid,
+    ) -> Result<Option<IntentAuditRecord>, DatabaseError> {
+        let conn = self.store.conn().await?;
+        self.ensure_intent_audit_table(&conn).await?;
+
+        let row = conn
+            .query_opt(
+                "SELECT * FROM intent_audit_records WHERE intent_id = $1",
+                &[&intent_id],
+            )
+            .await?;
+
+        Ok(row.map(|row| Self::row_to_intent_audit_record(&row)))
+    }
+
+    async fn list_intent_audit_records(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<IntentAuditRecord>, DatabaseError> {
+        let conn = self.store.conn().await?;
+        self.ensure_intent_audit_table(&conn).await?;
+
+        let rows = conn
+            .query(
+                "SELECT * FROM intent_audit_records WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2",
+                &[&user_id, &limit],
+            )
+            .await?;
+
+        Ok(rows
+            .iter()
+            .map(|row| Self::row_to_intent_audit_record(row))
+            .collect())
     }
 }

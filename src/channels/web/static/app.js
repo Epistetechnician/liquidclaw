@@ -13,6 +13,8 @@ let jobEvents = new Map(); // job_id -> Array of events
 let jobListRefreshTimer = null;
 const JOB_EVENTS_CAP = 500;
 const MEMORY_SEARCH_QUERY_MAX_LENGTH = 100;
+const OPS_REFRESH_INTERVAL_MS = 30000;
+let opsRefreshTimer = null;
 
 // --- Auth ---
 
@@ -39,8 +41,11 @@ function authenticate() {
       loadThreads();
       loadMemoryTree();
       loadJobs();
+      loadOpsDashboard();
+      startOpsRefresh();
     })
     .catch(() => {
+      stopOpsRefresh();
       sessionStorage.removeItem('liquidclaw_token');
       document.getElementById('auth-screen').style.display = '';
       document.getElementById('app').style.display = 'none';
@@ -810,11 +815,267 @@ function switchTab(tab) {
     p.classList.toggle('active', p.id === 'tab-' + tab);
   });
 
+  if (tab === 'ops') loadOpsDashboard();
   if (tab === 'memory') loadMemoryTree();
   if (tab === 'jobs') loadJobs();
   if (tab === 'routines') loadRoutines();
   if (tab === 'logs') applyLogFilters();
   if (tab === 'extensions') loadExtensions();
+}
+
+// --- Hyperliquid Ops dashboard ---
+
+function startOpsRefresh() {
+  stopOpsRefresh();
+  opsRefreshTimer = setInterval(loadOpsDashboard, OPS_REFRESH_INTERVAL_MS);
+}
+
+function stopOpsRefresh() {
+  if (opsRefreshTimer) {
+    clearInterval(opsRefreshTimer);
+    opsRefreshTimer = null;
+  }
+}
+
+function readSetting(settings, key, fallback) {
+  if (!settings || !Object.prototype.hasOwnProperty.call(settings, key)) return fallback;
+  const value = settings[key];
+  return value === null || value === undefined ? fallback : value;
+}
+
+function toBoolean(value, fallback) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') return true;
+    if (normalized === 'false') return false;
+  }
+  return fallback;
+}
+
+function boolLabel(value) {
+  return value ? 'Enabled' : 'Disabled';
+}
+
+function maskAddress(address) {
+  if (!address || typeof address !== 'string') return 'Not configured';
+  if (address.length < 12) return address;
+  return address.slice(0, 6) + '...' + address.slice(-4);
+}
+
+function opsPill(text, tone) {
+  return '<span class="ops-pill ops-pill-' + tone + '">' + escapeHtml(String(text)) + '</span>';
+}
+
+function loadOpsDashboard() {
+  const root = document.getElementById('ops-dashboard');
+  if (!root) return;
+  root.classList.add('loading');
+
+  Promise.all([
+    apiFetch('/api/settings/export').catch(() => ({ settings: {} })),
+    apiFetch('/api/jobs/summary').catch(() => null),
+    apiFetch('/api/routines/summary').catch(() => null),
+    apiFetch('/api/chat/threads').catch(() => null),
+    apiFetch('/api/memory/tree').catch(() => ({ entries: [] })),
+    apiFetch('/api/gateway/status').catch(() => null),
+  ]).then(([settingsData, jobs, routines, threads, memoryTree, gateway]) => {
+    const settings = (settingsData && settingsData.settings) || {};
+
+    const hyperliquidNetwork = String(readSetting(settings, 'hyperliquid_runtime.network', 'testnet'));
+    const paperLivePolicy = String(readSetting(settings, 'hyperliquid_runtime.paper_live_policy', 'paper_first'));
+    const hyperliquidApi = String(readSetting(settings, 'hyperliquid_runtime.api_base_url', 'not configured'));
+    const hyperliquidWs = String(readSetting(settings, 'hyperliquid_runtime.ws_url', 'not configured'));
+    const timeoutMs = readSetting(settings, 'hyperliquid_runtime.timeout_ms', 10000);
+    const retryMax = readSetting(settings, 'hyperliquid_runtime.max_retries', 3);
+    const retryBackoff = readSetting(settings, 'hyperliquid_runtime.retry_backoff_ms', 500);
+
+    const custodyMode = String(readSetting(settings, 'wallet_vault_policy.custody_mode', 'operator_wallet'));
+    const operatorWallet = readSetting(settings, 'wallet_vault_policy.operator_wallet_address', null);
+    const userWallet = readSetting(settings, 'wallet_vault_policy.user_wallet_address', null);
+    const vaultAddress = readSetting(settings, 'wallet_vault_policy.vault_address', null);
+    const maxPosition = readSetting(settings, 'wallet_vault_policy.max_position_size_usd', 1000);
+    const leverageCap = readSetting(settings, 'wallet_vault_policy.leverage_cap', 2);
+    const killSwitchEnabled = toBoolean(readSetting(settings, 'wallet_vault_policy.kill_switch_enabled', true), true);
+    const killSwitchBehavior = String(readSetting(settings, 'wallet_vault_policy.kill_switch_behavior', 'pause_agent'));
+
+    const verificationBackend = String(readSetting(settings, 'verification_backend.backend', 'eigencloud_primary'));
+    const eigenEndpoint = readSetting(settings, 'verification_backend.eigencloud_endpoint', null);
+    const eigenAuthScheme = String(readSetting(settings, 'verification_backend.eigencloud_auth_scheme', 'bearer'));
+    const eigenTokenConfigured = !!readSetting(settings, 'verification_backend.eigencloud_auth_token', null);
+    const eigenTimeoutMs = readSetting(settings, 'verification_backend.eigencloud_timeout_ms', 5000);
+    const fallbackEnabled = toBoolean(readSetting(settings, 'verification_backend.fallback_enabled', true), true);
+    const requireSignedReceipts = toBoolean(readSetting(settings, 'verification_backend.fallback_require_signed_receipts', true), true);
+
+    const embeddingsEnabled = toBoolean(readSetting(settings, 'embeddings.enabled', false), false);
+    const embeddingsProvider = String(readSetting(settings, 'embeddings.provider', 'nearai'));
+    const embeddingsModel = String(readSetting(settings, 'embeddings.model', 'text-embedding-3-small'));
+    const llmBackend = String(readSetting(settings, 'llm_backend', 'nearai'));
+    const selectedModel = String(readSetting(settings, 'selected_model', 'not selected'));
+
+    const memoryEntries = (memoryTree && memoryTree.entries) || [];
+    const memoryFiles = memoryEntries.filter((e) => e && !e.is_dir).length;
+    const memoryDirs = memoryEntries.filter((e) => e && e.is_dir).length;
+
+    const hasOperatorWallet = !!operatorWallet;
+    const hasUserWallet = !!userWallet;
+    const hasVaultAddress = !!vaultAddress;
+    const attestationReady = hasUserWallet && verificationBackend === 'eigencloud_primary' && requireSignedReceipts;
+    const verifyOpsReady = fallbackEnabled || !!eigenEndpoint;
+
+    const totalJobs = jobs ? jobs.total : 0;
+    const activeJobs = jobs ? jobs.in_progress : 0;
+    const failedJobs = jobs ? jobs.failed : 0;
+    const stuckJobs = jobs ? jobs.stuck : 0;
+    const enabledRoutines = routines ? routines.enabled : 0;
+    const runsToday = routines ? routines.runs_today : 0;
+    const totalThreads = threads ? ((threads.threads || []).length + ((threads.assistant_thread && threads.assistant_thread.id) ? 1 : 0)) : 0;
+    const gatewaySse = gateway ? (gateway.sse_connections || 0) : 0;
+    const gatewayWs = gateway ? (gateway.ws_connections || 0) : 0;
+
+    root.innerHTML =
+      '<section class="ops-hero">'
+      + '<div>'
+      + '<h2>Hyperliquid Control Surface</h2>'
+      + '<p>Runtime, custody policy, verification, attestation readiness, strategy workflows, and autonomous memory in one operator view.</p>'
+      + '</div>'
+      + '<div class="ops-hero-pills">'
+      + opsPill('Network: ' + hyperliquidNetwork, hyperliquidNetwork === 'mainnet' ? 'warn' : 'info')
+      + opsPill('Policy: ' + paperLivePolicy, paperLivePolicy === 'live_allowed' ? 'warn' : 'success')
+      + opsPill('LLM: ' + llmBackend, 'neutral')
+      + opsPill('Model: ' + selectedModel, 'neutral')
+      + '</div>'
+      + '</section>'
+
+      + '<section class="ops-grid">'
+      + '<article class="ops-card">'
+      + '<h3>Hyperliquid Runtime</h3>'
+      + '<div class="ops-kv"><span>API</span><span>' + escapeHtml(hyperliquidApi) + '</span></div>'
+      + '<div class="ops-kv"><span>WebSocket</span><span>' + escapeHtml(hyperliquidWs) + '</span></div>'
+      + '<div class="ops-kv"><span>Timeout</span><span>' + escapeHtml(String(timeoutMs)) + ' ms</span></div>'
+      + '<div class="ops-kv"><span>Retries</span><span>' + escapeHtml(String(retryMax)) + ' @ ' + escapeHtml(String(retryBackoff)) + ' ms</span></div>'
+      + '</article>'
+
+      + '<article class="ops-card">'
+      + '<h3>Wallet and Vault Policy</h3>'
+      + '<div class="ops-kv"><span>Custody</span><span>' + escapeHtml(custodyMode) + '</span></div>'
+      + '<div class="ops-kv"><span>Operator Wallet</span><span>' + escapeHtml(maskAddress(operatorWallet)) + '</span></div>'
+      + '<div class="ops-kv"><span>User Wallet</span><span>' + escapeHtml(maskAddress(userWallet)) + '</span></div>'
+      + '<div class="ops-kv"><span>Vault</span><span>' + escapeHtml(maskAddress(vaultAddress)) + '</span></div>'
+      + '<div class="ops-kv"><span>Max Position</span><span>$' + escapeHtml(String(maxPosition)) + '</span></div>'
+      + '<div class="ops-kv"><span>Leverage Cap</span><span>' + escapeHtml(String(leverageCap)) + 'x</span></div>'
+      + '<div class="ops-kv"><span>Kill Switch</span><span>' + escapeHtml(boolLabel(killSwitchEnabled)) + ' (' + escapeHtml(killSwitchBehavior) + ')</span></div>'
+      + '</article>'
+
+      + '<article class="ops-card">'
+      + '<h3>Verification and EigenCloud</h3>'
+      + '<div class="ops-kv"><span>Backend</span><span>' + escapeHtml(verificationBackend) + '</span></div>'
+      + '<div class="ops-kv"><span>Endpoint</span><span>' + escapeHtml(eigenEndpoint || 'Not configured') + '</span></div>'
+      + '<div class="ops-kv"><span>Auth Scheme</span><span>' + escapeHtml(eigenAuthScheme) + '</span></div>'
+      + '<div class="ops-kv"><span>Auth Token</span><span>' + (eigenTokenConfigured ? 'Configured' : 'Not configured') + '</span></div>'
+      + '<div class="ops-kv"><span>Timeout</span><span>' + escapeHtml(String(eigenTimeoutMs)) + ' ms</span></div>'
+      + '<div class="ops-kv"><span>Fallback</span><span>' + escapeHtml(boolLabel(fallbackEnabled)) + '</span></div>'
+      + '<div class="ops-kv"><span>Signed Receipts</span><span>' + escapeHtml(boolLabel(requireSignedReceipts)) + '</span></div>'
+      + '</article>'
+
+      + '<article class="ops-card">'
+      + '<h3>Autonomous Memory (Supermemory)</h3>'
+      + '<div class="ops-kv"><span>Embeddings</span><span>' + escapeHtml(boolLabel(embeddingsEnabled)) + '</span></div>'
+      + '<div class="ops-kv"><span>Provider</span><span>' + escapeHtml(embeddingsProvider) + '</span></div>'
+      + '<div class="ops-kv"><span>Model</span><span>' + escapeHtml(embeddingsModel) + '</span></div>'
+      + '<div class="ops-kv"><span>Workspace Files</span><span>' + escapeHtml(String(memoryFiles)) + '</span></div>'
+      + '<div class="ops-kv"><span>Workspace Dirs</span><span>' + escapeHtml(String(memoryDirs)) + '</span></div>'
+      + '<div class="ops-kv"><span>Enabled Routines</span><span>' + escapeHtml(String(enabledRoutines)) + '</span></div>'
+      + '<div class="ops-kv"><span>Runs Today</span><span>' + escapeHtml(String(runsToday)) + '</span></div>'
+      + '</article>'
+      + '</section>'
+
+      + '<section class="ops-grid ops-grid-secondary">'
+      + '<article class="ops-card">'
+      + '<h3>Agent and Gateway Activity</h3>'
+      + '<div class="ops-stat-grid">'
+      + '<div class="ops-stat"><span class="ops-stat-label">Threads</span><span class="ops-stat-value">' + escapeHtml(String(totalThreads)) + '</span></div>'
+      + '<div class="ops-stat"><span class="ops-stat-label">Jobs</span><span class="ops-stat-value">' + escapeHtml(String(totalJobs)) + '</span></div>'
+      + '<div class="ops-stat"><span class="ops-stat-label">Active Jobs</span><span class="ops-stat-value">' + escapeHtml(String(activeJobs)) + '</span></div>'
+      + '<div class="ops-stat"><span class="ops-stat-label">Failed Jobs</span><span class="ops-stat-value">' + escapeHtml(String(failedJobs)) + '</span></div>'
+      + '<div class="ops-stat"><span class="ops-stat-label">Stuck Jobs</span><span class="ops-stat-value">' + escapeHtml(String(stuckJobs)) + '</span></div>'
+      + '<div class="ops-stat"><span class="ops-stat-label">SSE Clients</span><span class="ops-stat-value">' + escapeHtml(String(gatewaySse)) + '</span></div>'
+      + '<div class="ops-stat"><span class="ops-stat-label">WS Clients</span><span class="ops-stat-value">' + escapeHtml(String(gatewayWs)) + '</span></div>'
+      + '</div>'
+      + '</article>'
+
+      + '<article class="ops-card">'
+      + '<h3>Attestation and Verifiability Checklist</h3>'
+      + '<div class="ops-checklist">'
+      + '<div class="ops-check-row"><span>Operator wallet mapped</span>' + opsPill(hasOperatorWallet ? 'Ready' : 'Missing', hasOperatorWallet ? 'success' : 'danger') + '</div>'
+      + '<div class="ops-check-row"><span>User wallet mapped</span>' + opsPill(hasUserWallet ? 'Ready' : 'Missing', hasUserWallet ? 'success' : 'warn') + '</div>'
+      + '<div class="ops-check-row"><span>Vault mapped</span>' + opsPill(hasVaultAddress ? 'Ready' : 'Optional', hasVaultAddress ? 'success' : 'neutral') + '</div>'
+      + '<div class="ops-check-row"><span>Verification pipeline</span>' + opsPill(verifyOpsReady ? 'Ready' : 'Blocked', verifyOpsReady ? 'success' : 'danger') + '</div>'
+      + '<div class="ops-check-row"><span>Signed receipt policy</span>' + opsPill(requireSignedReceipts ? 'Strict' : 'Relaxed', requireSignedReceipts ? 'success' : 'warn') + '</div>'
+      + '<div class="ops-check-row"><span>Attestation readiness</span>' + opsPill(attestationReady ? 'Ready for validation flow' : 'Needs wallet + strict verify config', attestationReady ? 'success' : 'warn') + '</div>'
+      + '</div>'
+      + '</article>'
+      + '</section>'
+
+      + '<section class="ops-actions-wrap">'
+      + '<article class="ops-card">'
+      + '<h3>Quick Hyperliquid Actions</h3>'
+      + '<div class="ops-actions">'
+      + '<button data-command="/positions">/positions</button>'
+      + '<button data-command="/exposure">/exposure</button>'
+      + '<button data-command="/risk">/risk</button>'
+      + '<button data-command="/funding">/funding</button>'
+      + '<button data-command="/vault">/vault</button>'
+      + '<button data-command="/verify latest">/verify latest</button>'
+      + '<button data-command="/receipts agent-main">/receipts agent-main</button>'
+      + '</div>'
+      + '</article>'
+
+      + '<article class="ops-card">'
+      + '<h3>Strategy and Backtesting Playbooks</h3>'
+      + '<div class="ops-actions">'
+      + '<button data-fill="Build a Hyperliquid momentum strategy plan with strict risk controls and define a 30-day backtest protocol with metrics, failure modes, and execution guardrails.">Momentum Strategy Plan</button>'
+      + '<button data-fill="Design a mean-reversion perpetual strategy for Hyperliquid with entry/exit criteria, max drawdown limits, and a reproducible backtesting checklist.">Mean Reversion Plan</button>'
+      + '<button data-fill="Create a funding-rate carry strategy assessment across supported pairs and include scenario analysis for regime shifts and liquidity shocks.">Funding Carry Assessment</button>'
+      + '<button data-fill="Run a verification-focused post-trade audit template for Hyperliquid actions including receipts, backend evidence, and attestation checkpoints.">Verification Audit Template</button>'
+      + '<button data-fill="Create a supermemory routine plan to persist strategy decisions, outcomes, and risk incidents, then propose retrieval prompts for autonomous adaptation.">Supermemory Routine Plan</button>'
+      + '</div>'
+      + '</article>'
+      + '</section>';
+
+    root.classList.remove('loading');
+  }).catch((err) => {
+    root.classList.remove('loading');
+    root.innerHTML = '<div class="ops-error">Failed to load Hyperliquid context: ' + escapeHtml(err.message) + '</div>';
+  });
+}
+
+function stageOpsInput(text, autoSend) {
+  switchTab('chat');
+  const input = document.getElementById('chat-input');
+  if (!input) return;
+  input.value = text;
+  autoResizeTextarea(input);
+  input.focus();
+  if (autoSend) sendMessage();
+}
+
+const opsDashboard = document.getElementById('ops-dashboard');
+if (opsDashboard) {
+  opsDashboard.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-command], button[data-fill]');
+    if (!button) return;
+    const command = button.getAttribute('data-command');
+    const fill = button.getAttribute('data-fill');
+    if (command) {
+      stageOpsInput(command, true);
+      return;
+    }
+    if (fill) {
+      stageOpsInput(fill, false);
+    }
+  });
 }
 
 // --- Memory (filesystem tree) ---
@@ -2051,9 +2312,9 @@ function startGatewayStatusPolling() {
 function fetchGatewayStatus() {
   apiFetch('/api/gateway/status').then((data) => {
     const popover = document.getElementById('gateway-popover');
-    popover.innerHTML = '<div class="gw-stat"><span>SSE clients</span><span>' + (data.sse_clients || 0) + '</span></div>'
-      + '<div class="gw-stat"><span>Log clients</span><span>' + (data.log_clients || 0) + '</span></div>'
-      + '<div class="gw-stat"><span>Uptime</span><span>' + formatDuration(data.uptime_secs) + '</span></div>';
+    popover.innerHTML = '<div class="gw-stat"><span>SSE clients</span><span>' + (data.sse_connections || 0) + '</span></div>'
+      + '<div class="gw-stat"><span>WS clients</span><span>' + (data.ws_connections || 0) + '</span></div>'
+      + '<div class="gw-stat"><span>Total</span><span>' + (data.total_connections || 0) + '</span></div>';
   }).catch(() => {});
 }
 
@@ -2100,10 +2361,10 @@ document.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   const inInput = tag === 'input' || tag === 'textarea';
 
-  // Mod+1-6: switch tabs
-  if (mod && e.key >= '1' && e.key <= '6') {
+  // Mod+1-7: switch tabs
+  if (mod && e.key >= '1' && e.key <= '7') {
     e.preventDefault();
-    const tabs = ['chat', 'memory', 'jobs', 'routines', 'logs', 'extensions'];
+    const tabs = ['chat', 'ops', 'memory', 'jobs', 'routines', 'logs', 'extensions'];
     const idx = parseInt(e.key) - 1;
     if (tabs[idx]) switchTab(tabs[idx]);
     return;
@@ -2167,3 +2428,7 @@ function formatDate(isoString) {
   const d = new Date(isoString);
   return d.toLocaleString();
 }
+
+window.addEventListener('beforeunload', () => {
+  stopOpsRefresh();
+});

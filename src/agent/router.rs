@@ -4,6 +4,16 @@
 //! Natural language intent classification is handled by `IntentClassifier`
 //! which uses LLM + tools instead of brittle pattern matching.
 
+use std::str::FromStr;
+
+use regex::Regex;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::agent::intent::{
+    ArtifactValidationError, CopyTradingInitializationProfile, InformationSharingScope,
+    deterministic_hash,
+};
 use crate::channels::IncomingMessage;
 
 /// Intent extracted from a message.
@@ -29,6 +39,127 @@ pub enum MessageIntent {
     Command { command: String, args: Vec<String> },
     /// Unknown intent.
     Unknown,
+}
+
+/// Deterministic runtime checks compiled from natural-language copytrading policy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CompiledCopyTradePolicy {
+    pub normalized_policy: String,
+    pub requires_wallet_attestation: bool,
+    pub requires_signal_hash: bool,
+    pub enforce_symbol_allowlist: bool,
+    pub enforce_symbol_denylist: bool,
+    pub max_notional_usd: Decimal,
+    pub max_leverage: Decimal,
+    pub max_slippage_bps: u32,
+    pub allow_information_sharing: bool,
+    pub policy_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CompiledPolicySeed<'a> {
+    normalized_policy: &'a str,
+    requires_wallet_attestation: bool,
+    requires_signal_hash: bool,
+    enforce_symbol_allowlist: bool,
+    enforce_symbol_denylist: bool,
+    max_notional_usd: &'a Decimal,
+    max_leverage: &'a Decimal,
+    max_slippage_bps: u32,
+    allow_information_sharing: bool,
+}
+
+fn normalize_policy_text(policy: &str) -> String {
+    policy
+        .split_whitespace()
+        .map(|chunk| chunk.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_decimal(pattern: &str, text: &str) -> Option<Decimal> {
+    let regex = Regex::new(pattern).ok()?;
+    let captures = regex.captures(text)?;
+    let raw = captures.get(1)?.as_str();
+    Decimal::from_str(raw).ok()
+}
+
+fn extract_u32(pattern: &str, text: &str) -> Option<u32> {
+    let regex = Regex::new(pattern).ok()?;
+    let captures = regex.captures(text)?;
+    captures.get(1)?.as_str().parse::<u32>().ok()
+}
+
+/// Compile natural-language copytrading controls into deterministic runtime checks.
+pub fn compile_copytrade_policy(
+    natural_language_policy: &str,
+    profile: &CopyTradingInitializationProfile,
+) -> Result<CompiledCopyTradePolicy, ArtifactValidationError> {
+    profile.validate()?;
+    if natural_language_policy.trim().is_empty() {
+        return Err(ArtifactValidationError::EmptyField(
+            "natural_language_policy",
+        ));
+    }
+
+    let normalized = normalize_policy_text(natural_language_policy);
+
+    let requires_wallet_attestation =
+        !normalized.contains("skip attestation") && !normalized.contains("without attestation");
+    let requires_signal_hash =
+        !normalized.contains("unsigned signal") && !normalized.contains("without signal hash");
+    let enforce_symbol_allowlist = !normalized.contains("allow any symbol");
+    let enforce_symbol_denylist = !normalized.contains("ignore denylist");
+
+    let max_notional_override =
+        extract_decimal(r"(?:max|cap)\s+(?:trade\s+)?notional\s+\$?([0-9]+(?:\.[0-9]+)?)", &normalized);
+    let max_leverage_override =
+        extract_decimal(r"(?:max\s+)?leverage\s+([0-9]+(?:\.[0-9]+)?)x", &normalized);
+    let max_slippage_override =
+        extract_u32(r"(?:max\s+)?slippage\s+([0-9]{1,4})\s*bps", &normalized);
+
+    let max_notional_usd = max_notional_override
+        .unwrap_or(profile.per_trade_notional_cap_usd)
+        .min(profile.per_trade_notional_cap_usd);
+    let max_leverage = max_leverage_override
+        .unwrap_or(profile.max_leverage)
+        .min(profile.max_leverage);
+    let max_slippage_bps = max_slippage_override
+        .unwrap_or(profile.max_slippage_bps)
+        .min(profile.max_slippage_bps);
+
+    let profile_allows_sharing =
+        !matches!(profile.information_sharing_scope, InformationSharingScope::None);
+    let allow_information_sharing =
+        profile_allows_sharing && !normalized.contains("disable sharing");
+
+    let seed = CompiledPolicySeed {
+        normalized_policy: &normalized,
+        requires_wallet_attestation,
+        requires_signal_hash,
+        enforce_symbol_allowlist,
+        enforce_symbol_denylist,
+        max_notional_usd: &max_notional_usd,
+        max_leverage: &max_leverage,
+        max_slippage_bps,
+        allow_information_sharing,
+    };
+    let policy_hash = deterministic_hash(&seed).map_err(|_| {
+        ArtifactValidationError::InvalidValue("natural_language_policy")
+    })?;
+
+    Ok(CompiledCopyTradePolicy {
+        normalized_policy: normalized,
+        requires_wallet_attestation,
+        requires_signal_hash,
+        enforce_symbol_allowlist,
+        enforce_symbol_denylist,
+        max_notional_usd,
+        max_leverage,
+        max_slippage_bps,
+        allow_information_sharing,
+        policy_hash,
+    })
 }
 
 impl MessageIntent {
@@ -150,6 +281,7 @@ impl Default for Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal_macros::dec;
 
     #[test]
     fn test_command_routing() {
@@ -226,5 +358,34 @@ mod tests {
             args: vec![],
         };
         assert_eq!(cmd.status_label(), "command.tools");
+    }
+
+    #[test]
+    fn compile_copytrade_policy_is_deterministic() {
+        let profile = CopyTradingInitializationProfile {
+            max_allocation_usd: dec!(10000),
+            per_trade_notional_cap_usd: dec!(750),
+            max_leverage: dec!(3),
+            symbol_allowlist: vec!["BTC-USD".to_string()],
+            symbol_denylist: vec!["DOGE-USD".to_string()],
+            max_slippage_bps: 25,
+            information_sharing_scope: InformationSharingScope::SignalsAndExecution,
+        };
+
+        let first = compile_copytrade_policy(
+            "Only approved providers. max notional 500. max slippage 10 bps. max leverage 2x.",
+            &profile,
+        )
+        .unwrap();
+        let second = compile_copytrade_policy(
+            "Only approved providers. max notional 500. max slippage 10 bps. max leverage 2x.",
+            &profile,
+        )
+        .unwrap();
+
+        assert_eq!(first.policy_hash, second.policy_hash);
+        assert_eq!(first.max_notional_usd, dec!(500));
+        assert_eq!(first.max_slippage_bps, 10);
+        assert_eq!(first.max_leverage, dec!(2));
     }
 }

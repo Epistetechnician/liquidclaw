@@ -27,6 +27,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::agent::BrokenTool;
+use crate::agent::IntentAuditRecord;
 use crate::agent::routine::{Routine, RoutineRun, RunStatus};
 use crate::context::{ActionRecord, JobContext, JobState};
 use crate::error::DatabaseError;
@@ -387,6 +388,23 @@ pub trait WorkspaceStore: Send + Sync {
     ) -> Result<Vec<SearchResult>, WorkspaceError>;
 }
 
+#[async_trait]
+pub trait IntentAuditStore: Send + Sync {
+    async fn persist_intent_audit_record(
+        &self,
+        record: &IntentAuditRecord,
+    ) -> Result<(), DatabaseError>;
+    async fn get_intent_audit_record(
+        &self,
+        intent_id: Uuid,
+    ) -> Result<Option<IntentAuditRecord>, DatabaseError>;
+    async fn list_intent_audit_records(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<IntentAuditRecord>, DatabaseError>;
+}
+
 /// Backend-agnostic database supertrait.
 ///
 /// Combines all sub-traits into one. Existing `Arc<dyn Database>` consumers
@@ -400,6 +418,7 @@ pub trait Database:
     + ToolFailureStore
     + SettingsStore
     + WorkspaceStore
+    + IntentAuditStore
     + Send
     + Sync
 {

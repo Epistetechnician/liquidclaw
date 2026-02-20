@@ -477,6 +477,26 @@ CREATE TABLE IF NOT EXISTS settings (
 
 CREATE INDEX IF NOT EXISTS idx_settings_user ON settings(user_id);
 
+-- ==================== Intent Audit Records ====================
+
+CREATE TABLE IF NOT EXISTS intent_audit_records (
+    intent_id TEXT PRIMARY KEY,
+    agent_id TEXT,
+    user_id TEXT NOT NULL,
+    intent_hash TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    receipt_hash TEXT NOT NULL,
+    verification_id TEXT,
+    verification_hash TEXT,
+    verification_status TEXT,
+    chain_hash TEXT NOT NULL,
+    workspace_path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_intent_audit_user ON intent_audit_records(user_id);
+CREATE INDEX IF NOT EXISTS idx_intent_audit_chain ON intent_audit_records(chain_hash);
+
 -- ==================== Missing indexes (parity with PostgreSQL) ====================
 
 -- agent_jobs

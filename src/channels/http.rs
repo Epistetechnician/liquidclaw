@@ -16,6 +16,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
+use crate::agent::A2aCopyTradingMessage;
 use crate::channels::{Channel, IncomingMessage, MessageStream, OutgoingResponse};
 use crate::config::HttpConfig;
 use crate::error::ChannelError;
@@ -114,6 +115,9 @@ struct WebhookRequest {
     /// Whether to wait for a synchronous response.
     #[serde(default)]
     wait_for_response: bool,
+    /// Optional WS-10 A2A copytrading contract payload.
+    #[serde(default)]
+    a2a_message: Option<A2aCopyTradingMessage>,
 }
 
 #[derive(Debug, Serialize)]
@@ -210,9 +214,23 @@ async fn webhook_handler(
         );
     }
 
+    if let Some(ref contract) = req.a2a_message
+        && let Err(error) = contract.validate()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(WebhookResponse {
+                message_id: Uuid::nil(),
+                status: "error".to_string(),
+                response: Some(format!("Invalid a2a_message: {}", error)),
+            }),
+        );
+    }
+
     let msg = IncomingMessage::new("http", &state.user_id, &req.content).with_metadata(
         serde_json::json!({
             "wait_for_response": req.wait_for_response,
+            "a2a_message": req.a2a_message,
         }),
     );
 

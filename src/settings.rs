@@ -126,6 +126,11 @@ pub struct Settings {
     #[serde(default)]
     pub intent_runtime: IntentRuntimeSettings,
 
+    // === Step 12: Copytrading Profile ===
+    /// Fixed copytrading initialization profile and information-sharing policy.
+    #[serde(default)]
+    pub copytrading: CopyTradingSettings,
+
     // === Advanced Settings (not asked during setup, editable via CLI) ===
     /// Agent behavior configuration.
     #[serde(default)]
@@ -566,6 +571,76 @@ impl Default for IntentRuntimeSettings {
             default_execution_mode: default_intent_default_execution_mode(),
             enforce_artifact_validation: true,
             reject_nil_identifiers: true,
+        }
+    }
+}
+
+/// Copytrading initialization profile (WS-10).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyTradingSettings {
+    /// Maximum total allocation for mirrored positions in USD terms.
+    #[serde(default = "default_copy_max_allocation_usd")]
+    pub max_allocation_usd: u64,
+
+    /// Per-trade cap in USD terms.
+    #[serde(default = "default_copy_per_trade_notional_cap_usd")]
+    pub per_trade_notional_cap_usd: u64,
+
+    /// Maximum leverage multiplier.
+    #[serde(default = "default_copy_max_leverage")]
+    pub max_leverage: u32,
+
+    /// Explicit allowlist of symbols to mirror.
+    #[serde(default = "default_copy_symbol_allowlist")]
+    pub symbol_allowlist: Vec<String>,
+
+    /// Explicit denylist of symbols to block.
+    #[serde(default)]
+    pub symbol_denylist: Vec<String>,
+
+    /// Maximum slippage in basis points.
+    #[serde(default = "default_copy_max_slippage_bps")]
+    pub max_slippage_bps: u32,
+
+    /// Information-sharing scope: "none", "signals_only", "signals_and_execution", "full_audit".
+    #[serde(default = "default_copy_information_sharing_scope")]
+    pub information_sharing_scope: String,
+}
+
+fn default_copy_max_allocation_usd() -> u64 {
+    5_000
+}
+
+fn default_copy_per_trade_notional_cap_usd() -> u64 {
+    750
+}
+
+fn default_copy_max_leverage() -> u32 {
+    2
+}
+
+fn default_copy_symbol_allowlist() -> Vec<String> {
+    vec!["BTC-USD".to_string(), "ETH-USD".to_string()]
+}
+
+fn default_copy_max_slippage_bps() -> u32 {
+    25
+}
+
+fn default_copy_information_sharing_scope() -> String {
+    "signals_only".to_string()
+}
+
+impl Default for CopyTradingSettings {
+    fn default() -> Self {
+        Self {
+            max_allocation_usd: default_copy_max_allocation_usd(),
+            per_trade_notional_cap_usd: default_copy_per_trade_notional_cap_usd(),
+            max_leverage: default_copy_max_leverage(),
+            symbol_allowlist: default_copy_symbol_allowlist(),
+            symbol_denylist: Vec::new(),
+            max_slippage_bps: default_copy_max_slippage_bps(),
+            information_sharing_scope: default_copy_information_sharing_scope(),
         }
     }
 }
@@ -1677,6 +1752,11 @@ mod tests {
                 .verification_backend
                 .fallback_require_signed_receipts
         );
+        assert_eq!(settings.copytrading.max_allocation_usd, 5_000);
+        assert_eq!(settings.copytrading.per_trade_notional_cap_usd, 750);
+        assert_eq!(settings.copytrading.max_leverage, 2);
+        assert_eq!(settings.copytrading.max_slippage_bps, 25);
+        assert_eq!(settings.copytrading.information_sharing_scope, "signals_only");
     }
 
     #[test]
@@ -1712,6 +1792,15 @@ mod tests {
                 fallback_chain_path: Some(PathBuf::from("/tmp/receipt-chain.ndjson")),
                 fallback_require_signed_receipts: true,
             },
+            copytrading: CopyTradingSettings {
+                max_allocation_usd: 20_000,
+                per_trade_notional_cap_usd: 1_500,
+                max_leverage: 3,
+                symbol_allowlist: vec!["BTC-USD".to_string(), "SOL-USD".to_string()],
+                symbol_denylist: vec!["DOGE-USD".to_string()],
+                max_slippage_bps: 15,
+                information_sharing_scope: "signals_and_execution".to_string(),
+            },
             ..Default::default()
         };
 
@@ -1732,6 +1821,12 @@ mod tests {
         assert_eq!(
             restored.verification_backend.fallback_chain_path,
             Some(PathBuf::from("/tmp/receipt-chain.ndjson"))
+        );
+        assert_eq!(restored.copytrading.max_allocation_usd, 20_000);
+        assert_eq!(restored.copytrading.max_slippage_bps, 15);
+        assert_eq!(
+            restored.copytrading.information_sharing_scope,
+            "signals_and_execution"
         );
     }
 
@@ -1754,6 +1849,12 @@ mod tests {
         settings
             .set("verification_backend.fallback_enabled", "false")
             .unwrap();
+        settings
+            .set("copytrading.per_trade_notional_cap_usd", "600")
+            .unwrap();
+        settings
+            .set("copytrading.information_sharing_scope", "full_audit")
+            .unwrap();
 
         assert_eq!(settings.hyperliquid_runtime.paper_live_policy, "paper_only");
         assert_eq!(settings.wallet_vault_policy.max_position_size_usd, 2500);
@@ -1762,5 +1863,7 @@ mod tests {
             Some("https://verify.eigencloud.example/v1".to_string())
         );
         assert!(!settings.verification_backend.fallback_enabled);
+        assert_eq!(settings.copytrading.per_trade_notional_cap_usd, 600);
+        assert_eq!(settings.copytrading.information_sharing_scope, "full_audit");
     }
 }

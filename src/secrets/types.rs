@@ -246,6 +246,36 @@ impl CredentialMapping {
     }
 }
 
+/// Supported verification providers for WS-10 proof jobs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationJobProvider {
+    EigenCloud,
+    EigenCompute,
+}
+
+/// Secret reference used for verification job submission.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerificationJobCredentialRef {
+    pub provider: VerificationJobProvider,
+    pub secret_name: String,
+    /// "bearer" or "api_key"
+    pub auth_scheme: String,
+}
+
+impl VerificationJobCredentialRef {
+    pub fn validate(&self) -> Result<(), SecretError> {
+        if self.secret_name.trim().is_empty() {
+            return Err(SecretError::AccessDenied);
+        }
+        let scheme = self.auth_scheme.trim().to_ascii_lowercase();
+        if scheme != "bearer" && scheme != "api_key" {
+            return Err(SecretError::AccessDenied);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::secrets::types::{CreateSecretParams, DecryptedSecret, SecretRef};

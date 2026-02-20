@@ -4,17 +4,23 @@
 //! and other command processing from the core agent loop.
 
 use std::cmp::max;
+use std::str::FromStr;
 use std::sync::Arc;
 
+use rust_decimal::Decimal;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::agent::session::Session;
 use crate::agent::submission::SubmissionResult;
-use crate::agent::{Agent, MessageIntent};
+use crate::agent::{
+    Agent, CopyTradingInitializationProfile, InformationSharingScope, MessageIntent,
+    compile_copytrade_policy,
+};
 use crate::channels::{IncomingMessage, StatusUpdate};
-use crate::error::Error;
+use crate::error::{ConfigError, Error};
 use crate::llm::ChatMessage;
+use crate::settings::Settings;
 
 const COMMAND_SUGGESTIONS: &[&str] = &[
     "help",
@@ -32,6 +38,8 @@ const COMMAND_SUGGESTIONS: &[&str] = &[
     "resume-agent",
     "verify",
     "receipts",
+    "copy-policy",
+    "copy-status",
     "heartbeat",
     "summarize",
     "suggest",
@@ -61,7 +69,18 @@ fn canonicalize_system_command_name(command: &str) -> String {
         "resume_agent" | "resumeagent" | "agent-resume" => "resume-agent".to_string(),
         "verify-receipt" => "verify".to_string(),
         "receipt" | "receipt-log" => "receipts".to_string(),
+        "copypolicy" | "copy_policy" => "copy-policy".to_string(),
+        "copystatus" | "copy_status" => "copy-status".to_string(),
         _ => lower,
+    }
+}
+
+fn parse_information_sharing_scope(value: &str) -> InformationSharingScope {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "none" => InformationSharingScope::None,
+        "signals_and_execution" | "execution" => InformationSharingScope::SignalsAndExecution,
+        "full_audit" | "full" => InformationSharingScope::FullAudit,
+        _ => InformationSharingScope::SignalsOnly,
     }
 }
 
@@ -188,7 +207,10 @@ impl Agent {
                 self.handle_help_job(&message.user_id, &job_id).await?
             }
             MessageIntent::Command { command, args } => {
-                match self.handle_command(&command, &args).await? {
+                match self
+                    .handle_command(&message.user_id, &command, &args)
+                    .await?
+                {
                     Some(s) => s,
                     None => return Ok(SubmissionResult::Ok { message: None }), // Shutdown signal
                 }
@@ -482,9 +504,80 @@ impl Agent {
         }
     }
 
+    async fn load_copytrading_profile_for_user(
+        &self,
+        user_id: &str,
+    ) -> CopyTradingInitializationProfile {
+        let mut settings = Settings::default();
+        if let Some(store) = self.store()
+            && let Ok(map) = store.get_all_settings(user_id).await
+        {
+            settings = Settings::from_db_map(&map);
+        }
+
+        let copy = settings.copytrading;
+        CopyTradingInitializationProfile {
+            max_allocation_usd: Decimal::from(copy.max_allocation_usd),
+            per_trade_notional_cap_usd: Decimal::from(copy.per_trade_notional_cap_usd),
+            max_leverage: Decimal::from(copy.max_leverage),
+            symbol_allowlist: copy.symbol_allowlist,
+            symbol_denylist: copy.symbol_denylist,
+            max_slippage_bps: copy.max_slippage_bps,
+            information_sharing_scope: parse_information_sharing_scope(
+                &copy.information_sharing_scope,
+            ),
+        }
+    }
+
+    async fn summarize_copytrade_audit_for_user(&self, user_id: &str) -> Result<String, Error> {
+        let Some(store) = self.store() else {
+            return Ok("Copytrade status unavailable: store not configured.".to_string());
+        };
+
+        let records = store.list_intent_audit_records(user_id, 100).await?;
+        if records.is_empty() {
+            return Ok("No mirrored execution receipts recorded yet.".to_string());
+        }
+
+        let mut pnl_total = Decimal::ZERO;
+        let mut fee_total = Decimal::ZERO;
+        let mut attribution_rows = 0usize;
+        let mut complete_lineage = 0usize;
+
+        for record in &records {
+            if let Some(ref pnl) = record.mirrored_pnl_usd
+                && let Ok(value) = Decimal::from_str(pnl)
+            {
+                pnl_total += value;
+            }
+            if let Some(ref fee) = record.revenue_share_fee_usd
+                && let Ok(value) = Decimal::from_str(fee)
+            {
+                fee_total += value;
+            }
+            attribution_rows += record.provider_attributions.len();
+            if record.signal_hash.is_some()
+                && record.verification_hash.is_some()
+                && record.settlement_hash.is_some()
+            {
+                complete_lineage += 1;
+            }
+        }
+
+        Ok(format!(
+            "Mirrored executions: {}\nComplete proof lineage: {}\nProvider attributions: {}\nMirrored PnL (USD): {}\nRevenue share fees (USD): {}",
+            records.len(),
+            complete_lineage,
+            attribution_rows,
+            pnl_total.normalize(),
+            fee_total.normalize()
+        ))
+    }
+
     /// Handle system commands that bypass thread-state checks entirely.
     pub(super) async fn handle_system_command(
         &self,
+        user_id: &str,
         command: &str,
         args: &[String],
     ) -> Result<SubmissionResult, Error> {
@@ -531,6 +624,8 @@ impl Agent {
                 "  /resume-agent     Resume trading workflow\n",
                 "  /verify <id>      Verify a receipt\n",
                 "  /receipts <id>    List receipts for an agent\n",
+                "  /copy-policy ...  Compile deterministic copytrading checks\n",
+                "  /copy-status      Show mirrored PnL/fee attribution summary\n",
                 "\n",
                 "  /quit             Exit",
             ))),
@@ -670,6 +765,34 @@ impl Agent {
                 )))
             }
 
+            "copy-policy" => {
+                if args.is_empty() {
+                    return Ok(SubmissionResult::error(
+                        "Usage: /copy-policy <natural-language policy text>",
+                    ));
+                }
+
+                let policy = args.join(" ");
+                let profile = self.load_copytrading_profile_for_user(user_id).await;
+                let compiled = compile_copytrade_policy(&policy, &profile)
+                    .map_err(|e| {
+                        Error::Config(ConfigError::InvalidValue {
+                            key: "copytrading.policy".to_string(),
+                            message: e.to_string(),
+                        })
+                    })?;
+                let rendered = serde_json::to_string_pretty(&compiled)
+                    .unwrap_or_else(|_| "{}".to_string());
+                Ok(SubmissionResult::response(format!(
+                    "Compiled copytrading policy:\n{}",
+                    rendered
+                )))
+            }
+
+            "copy-status" => Ok(SubmissionResult::response(
+                self.summarize_copytrade_audit_for_user(user_id).await?,
+            )),
+
             _ => Ok(SubmissionResult::error(unknown_command_message(command))),
         }
     }
@@ -678,12 +801,13 @@ impl Agent {
     /// process_user_input -> router -> handle_job_or_command -> here).
     pub(super) async fn handle_command(
         &self,
+        user_id: &str,
         command: &str,
         args: &[String],
     ) -> Result<Option<String>, Error> {
         // System commands are now handled directly via Submission::SystemCommand,
         // but the router may still send us unknown /commands.
-        match self.handle_system_command(command, args).await? {
+        match self.handle_system_command(user_id, command, args).await? {
             SubmissionResult::Response { content } => Ok(Some(content)),
             SubmissionResult::Ok { message } => Ok(message),
             SubmissionResult::Error { message } => Ok(Some(format!("Error: {}", message))),

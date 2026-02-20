@@ -23,6 +23,20 @@ The fork was performed by syncing the complete source tree and rebadging runtime
 
 This commit is a parity fork baseline. It preserves upstream behavior and setup flow so new Hyperliquid-native behavior can be layered without rebuilding operator UX and onboarding mechanics.
 
+## Recent onboarding behavior updates (2026-02-19)
+
+- Ollama now respects the Step 4 selected model when `OLLAMA_MODEL` is not set.
+- Bootstrap `.env` now persists selected model for Ollama (`OLLAMA_MODEL`) and OpenAI-compatible (`LLM_MODEL`) backends.
+- Step 9 wallet flow now enforces complete custody/address requirements before allowing "keep current".
+- Step 9 wallet flow now supports per-role wallet provisioning:
+  - Keep current valid wallet address
+  - Add existing wallet address
+  - Create a new local wallet address (paper/dev scaffold)
+- Web gateway UI now includes a Hyperliquid Ops dashboard tab with:
+  - Hyperliquid runtime, wallet/vault policy, and verification/EigenCloud visibility
+  - Attestation and verifiability readiness checklist
+  - Strategy/backtesting and Supermemory-oriented quick action staging
+
 ## Ongoing implementation PRD
 
 Active execution planning and scope control now live in:
