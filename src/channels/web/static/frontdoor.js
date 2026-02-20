@@ -303,10 +303,7 @@ async function signMessage(message, walletAddress) {
   if (!state.ethereumProvider) {
     throw new Error("Wallet provider unavailable for signing.");
   }
-  const attempts = [
-    [toHexUtf8(message), walletAddress],
-    [message, walletAddress],
-  ];
+  const attempts = buildPersonalSignParamAttempts(message, walletAddress);
   let lastErr = null;
   for (const params of attempts) {
     try {
@@ -362,12 +359,20 @@ function buildSiweWalletCandidates(chainNumber) {
   return deduped;
 }
 
-async function loginWithSiweSignatureRetries(privy, wallet, message) {
-  const signingAttempts = [
-    [toHexUtf8(message), state.walletAddress],
-    [message, state.walletAddress],
-    [state.walletAddress, toHexUtf8(message)],
+function buildPersonalSignParamAttempts(message, address) {
+  const hexMessage = toHexUtf8(message);
+  const msg = String(message || "");
+  const wallet = String(address || "");
+  return [
+    [hexMessage, wallet],
+    [msg, wallet],
+    [wallet, hexMessage],
+    [wallet, msg],
   ];
+}
+
+async function loginWithSiweSignatureRetries(privy, wallet, message) {
+  const signingAttempts = buildPersonalSignParamAttempts(message, state.walletAddress);
   let lastErr = null;
 
   for (const params of signingAttempts) {

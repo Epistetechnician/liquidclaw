@@ -183,7 +183,7 @@ Frontdoor SIWE auth now uses defensive client-side retries to reduce wallet/prov
 
 - Resolves SIWE domain from `window.location.hostname` (fallback `window.location.host`).
 - Tries wallet descriptors with both `eip155:<chainId>` and numeric `<chainId>` formats.
-- Signs with `personal_sign` using UTF-8 hex payload first, then plain text fallback.
+- Signs with `personal_sign` across both payload encodings (UTF-8 hex and plain text) and both argument orders (`[message, address]` and `[address, message]`).
 - Clears stale Privy sessions before re-auth when the active Privy user does not own the connected wallet.
 
 If users still see `Invalid SIWE message and/or signature`, verify:
