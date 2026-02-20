@@ -47,6 +47,17 @@ impl SseManager {
         self.connection_count.load(Ordering::Relaxed)
     }
 
+    /// Maximum number of concurrent SSE/WebSocket connections supported.
+    pub fn max_connections(&self) -> u64 {
+        self.max_connections
+    }
+
+    /// Remaining connection slots before the manager starts rejecting new clients.
+    pub fn remaining_capacity(&self) -> u64 {
+        self.max_connections
+            .saturating_sub(self.connection_count.load(Ordering::Relaxed))
+    }
+
     /// Create a raw broadcast subscription for non-SSE consumers (e.g. WebSocket).
     ///
     /// Returns a stream of `SseEvent` values and increments/decrements the
@@ -177,6 +188,8 @@ mod tests {
     fn test_sse_manager_creation() {
         let manager = SseManager::new();
         assert_eq!(manager.connection_count(), 0);
+        assert_eq!(manager.max_connections(), 100);
+        assert_eq!(manager.remaining_capacity(), 100);
     }
 
     #[test]
