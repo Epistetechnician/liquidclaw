@@ -5,6 +5,7 @@
 //! pass/fail with actionable guidance on failures.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Run all diagnostic checks and print results.
 pub async fn run_doctor_command() -> anyhow::Result<()> {
@@ -13,6 +14,7 @@ pub async fn run_doctor_command() -> anyhow::Result<()> {
 
     let mut passed = 0u32;
     let mut failed = 0u32;
+    let hyperliquid_context = load_hyperliquid_doctor_context();
 
     // ── Configuration checks ──────────────────────────────────
 
@@ -33,6 +35,34 @@ pub async fn run_doctor_command() -> anyhow::Result<()> {
     check(
         "Workspace directory",
         check_workspace_dir(),
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "Hyperliquid credentials",
+        check_hyperliquid_credentials(&hyperliquid_context),
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "Hyperliquid API reachability",
+        check_hyperliquid_api_reachability(&hyperliquid_context).await,
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "Vault address presence",
+        check_hyperliquid_vault_presence(&hyperliquid_context),
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "Verification backend reachability",
+        check_verification_backend_reachability(&hyperliquid_context).await,
         &mut passed,
         &mut failed,
     );
@@ -101,6 +131,346 @@ enum CheckResult {
     Pass(String),
     Fail(String),
     Skip(String),
+}
+
+struct HyperliquidDoctorContext {
+    runtime: Result<crate::config::HyperliquidRuntimeConfig, String>,
+    wallet: Result<crate::config::WalletVaultPolicyConfig, String>,
+    verification: Result<crate::config::VerificationBackendConfig, String>,
+}
+
+fn load_hyperliquid_doctor_context() -> HyperliquidDoctorContext {
+    match load_settings_for_doctor() {
+        Ok(settings) => HyperliquidDoctorContext {
+            runtime: crate::config::HyperliquidRuntimeConfig::resolve(&settings)
+                .map_err(|e| e.to_string()),
+            wallet: crate::config::WalletVaultPolicyConfig::resolve(&settings)
+                .map_err(|e| e.to_string()),
+            verification: crate::config::VerificationBackendConfig::resolve(&settings)
+                .map_err(|e| e.to_string()),
+        },
+        Err(e) => HyperliquidDoctorContext {
+            runtime: Err(e.clone()),
+            wallet: Err(e.clone()),
+            verification: Err(e),
+        },
+    }
+}
+
+fn load_settings_for_doctor() -> Result<crate::settings::Settings, String> {
+    let _ = dotenvy::dotenv();
+    crate::bootstrap::load_liquidclaw_env();
+
+    let mut settings = crate::settings::Settings::load();
+    let toml_path = crate::settings::Settings::default_toml_path();
+
+    match crate::settings::Settings::load_toml(&toml_path) {
+        Ok(Some(toml_settings)) => settings.merge_from(&toml_settings),
+        Ok(None) => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to load TOML config at {}: {e}",
+                toml_path.display()
+            ));
+        }
+    }
+
+    Ok(settings)
+}
+
+fn check_hyperliquid_credentials(context: &HyperliquidDoctorContext) -> CheckResult {
+    let wallet = match &context.wallet {
+        Ok(wallet) => wallet,
+        Err(e) => return CheckResult::Fail(format!("wallet/vault config invalid: {e}")),
+    };
+
+    let mut issues = Vec::new();
+    let mut present = 0usize;
+
+    let operator_required = matches!(
+        wallet.custody_mode,
+        crate::config::CustodyMode::OperatorWallet | crate::config::CustodyMode::DualMode
+    );
+    let user_required = matches!(
+        wallet.custody_mode,
+        crate::config::CustodyMode::UserWallet | crate::config::CustodyMode::DualMode
+    );
+
+    validate_wallet_credential(
+        "operator wallet",
+        wallet.operator_wallet_address.as_deref(),
+        operator_required,
+        &mut issues,
+        &mut present,
+    );
+    validate_wallet_credential(
+        "user wallet",
+        wallet.user_wallet_address.as_deref(),
+        user_required,
+        &mut issues,
+        &mut present,
+    );
+
+    match &context.verification {
+        Ok(verification)
+            if verification.backend
+                == crate::config::VerificationBackendKind::EigenCloudPrimary =>
+        {
+            let token = verification
+                .eigencloud
+                .auth_token
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("");
+            if token.is_empty() {
+                issues.push("missing EigenCloud auth token for eigencloud_primary backend".into());
+            }
+        }
+        Ok(_) => {}
+        Err(e) => issues.push(format!("verification backend config invalid: {e}")),
+    }
+
+    if issues.is_empty() {
+        CheckResult::Pass(format!(
+            "{} credentials ready ({present} wallet credential(s) present)",
+            custody_mode_label(wallet.custody_mode)
+        ))
+    } else {
+        CheckResult::Fail(issues.join("; "))
+    }
+}
+
+fn check_hyperliquid_vault_presence(context: &HyperliquidDoctorContext) -> CheckResult {
+    let wallet = match &context.wallet {
+        Ok(wallet) => wallet,
+        Err(e) => return CheckResult::Fail(format!("wallet/vault config invalid: {e}")),
+    };
+
+    let Some(vault_address) = wallet.vault_address.as_deref().map(str::trim) else {
+        return CheckResult::Fail(
+            "vault address not configured (set HYPERLIQUID_VAULT_ADDRESS)".into(),
+        );
+    };
+
+    if !is_valid_wallet_address(vault_address) {
+        return CheckResult::Fail(
+            "vault address format invalid (expected 0x + 40 hex chars)".into(),
+        );
+    }
+
+    CheckResult::Pass(format!(
+        "vault configured ({})",
+        mask_wallet_address(vault_address)
+    ))
+}
+
+async fn check_hyperliquid_api_reachability(context: &HyperliquidDoctorContext) -> CheckResult {
+    let runtime = match &context.runtime {
+        Ok(runtime) => runtime,
+        Err(e) => return CheckResult::Fail(format!("hyperliquid runtime config invalid: {e}")),
+    };
+
+    let timeout = Duration::from_millis(runtime.timeout_ms.clamp(1_000, 20_000));
+    probe_http_endpoint("Hyperliquid API", &runtime.api_base_url, timeout, None).await
+}
+
+async fn check_verification_backend_reachability(
+    context: &HyperliquidDoctorContext,
+) -> CheckResult {
+    let verification = match &context.verification {
+        Ok(verification) => verification,
+        Err(e) => return CheckResult::Fail(format!("verification backend config invalid: {e}")),
+    };
+
+    match verification.backend {
+        crate::config::VerificationBackendKind::EigenCloudPrimary => {
+            let endpoint = match verification.eigencloud.endpoint.as_deref().map(str::trim) {
+                Some(endpoint) if !endpoint.is_empty() => endpoint,
+                _ => {
+                    return CheckResult::Fail(
+                        "EIGENCLOUD_ENDPOINT is required when VERIFICATION_BACKEND=eigencloud_primary"
+                            .into(),
+                    );
+                }
+            };
+
+            let timeout =
+                Duration::from_millis(verification.eigencloud.timeout_ms.clamp(1_000, 20_000));
+            let auth_header = match (
+                verification.eigencloud.auth_scheme,
+                verification.eigencloud.auth_token.as_deref().map(str::trim),
+            ) {
+                (_, Some("")) | (_, None) => None,
+                (crate::config::EigenCloudAuthScheme::Bearer, Some(token)) => {
+                    Some(("Authorization", format!("Bearer {token}")))
+                }
+                (crate::config::EigenCloudAuthScheme::ApiKey, Some(token)) => {
+                    Some(("X-API-Key", token.to_string()))
+                }
+            };
+
+            probe_http_endpoint("EigenCloud backend", endpoint, timeout, auth_header).await
+        }
+        crate::config::VerificationBackendKind::FallbackOnly => {
+            check_fallback_chain_path(&verification.fallback.chain_path)
+        }
+    }
+}
+
+fn check_fallback_chain_path(chain_path: &std::path::Path) -> CheckResult {
+    if let Some(parent) = chain_path.parent() {
+        if parent.exists() && !parent.is_dir() {
+            return CheckResult::Fail(format!(
+                "fallback chain parent exists but is not a directory ({})",
+                parent.display()
+            ));
+        }
+
+        if parent.exists() {
+            let writable = std::fs::metadata(parent)
+                .map(|meta| !meta.permissions().readonly())
+                .unwrap_or(true);
+
+            if !writable {
+                return CheckResult::Fail(format!(
+                    "fallback chain parent is not writable ({})",
+                    parent.display()
+                ));
+            }
+
+            return CheckResult::Pass(format!(
+                "fallback_only active; receipt chain path ready ({})",
+                chain_path.display()
+            ));
+        }
+
+        return CheckResult::Pass(format!(
+            "fallback_only active; receipt chain parent will be created ({})",
+            parent.display()
+        ));
+    }
+
+    CheckResult::Fail(format!(
+        "fallback chain path has no parent directory ({})",
+        chain_path.display()
+    ))
+}
+
+fn validate_wallet_credential(
+    label: &str,
+    value: Option<&str>,
+    required: bool,
+    issues: &mut Vec<String>,
+    present: &mut usize,
+) {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(address) => {
+            if is_valid_wallet_address(address) {
+                *present += 1;
+            } else {
+                issues.push(format!(
+                    "{label} format invalid (expected 0x + 40 hex chars)"
+                ));
+            }
+        }
+        None if required => issues.push(format!("missing required {label}")),
+        None => {}
+    }
+}
+
+fn is_valid_wallet_address(address: &str) -> bool {
+    let address = address.trim();
+    if address.len() != 42 || !address.starts_with("0x") {
+        return false;
+    }
+    address.as_bytes()[2..]
+        .iter()
+        .all(|b| b.is_ascii_hexdigit())
+}
+
+fn mask_wallet_address(address: &str) -> String {
+    let address = address.trim();
+    if address.len() < 10 {
+        return address.to_string();
+    }
+    format!("{}...{}", &address[..6], &address[address.len() - 4..])
+}
+
+fn custody_mode_label(mode: crate::config::CustodyMode) -> &'static str {
+    match mode {
+        crate::config::CustodyMode::OperatorWallet => "operator_wallet",
+        crate::config::CustodyMode::UserWallet => "user_wallet",
+        crate::config::CustodyMode::DualMode => "dual_mode",
+    }
+}
+
+async fn probe_http_endpoint(
+    label: &str,
+    endpoint: &str,
+    timeout: Duration,
+    auth_header: Option<(&'static str, String)>,
+) -> CheckResult {
+    let endpoint = endpoint.trim();
+    if endpoint.is_empty() {
+        return CheckResult::Fail(format!("{label} endpoint is empty"));
+    }
+
+    let url = match reqwest::Url::parse(endpoint) {
+        Ok(url) => url,
+        Err(e) => {
+            return CheckResult::Fail(format!(
+                "{label} endpoint URL is invalid ({}): {e}",
+                redact_url_for_display(endpoint)
+            ));
+        }
+    };
+
+    let client = match reqwest::Client::builder().timeout(timeout).build() {
+        Ok(client) => client,
+        Err(e) => return CheckResult::Fail(format!("cannot construct HTTP client: {e}")),
+    };
+
+    let mut request = client.get(url.clone());
+    if let Some((name, value)) = auth_header {
+        request = request.header(name, value);
+    }
+
+    match request.send().await {
+        Ok(response) => {
+            let status = response.status();
+            if status.is_server_error() {
+                CheckResult::Fail(format!(
+                    "{label} reachable but unhealthy ({} at {})",
+                    status,
+                    redact_url_for_display(url.as_str())
+                ))
+            } else {
+                CheckResult::Pass(format!(
+                    "{} ({status})",
+                    redact_url_for_display(url.as_str())
+                ))
+            }
+        }
+        Err(e) => CheckResult::Fail(format!(
+            "{label} unreachable ({}): {e}",
+            redact_url_for_display(url.as_str())
+        )),
+    }
+}
+
+fn redact_url_for_display(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut url) => {
+            if !url.username().is_empty() {
+                let _ = url.set_username("redacted");
+            }
+            if url.password().is_some() {
+                let _ = url.set_password(Some("redacted"));
+            }
+            url.to_string()
+        }
+        Err(_) => "<invalid-url>".to_string(),
+    }
 }
 
 async fn check_nearai_session() -> CheckResult {
@@ -275,6 +645,29 @@ mod tests {
         match result {
             CheckResult::Pass(_) | CheckResult::Fail(_) | CheckResult::Skip(_) => {}
         }
+    }
+
+    #[test]
+    fn wallet_address_validation() {
+        assert!(is_valid_wallet_address(
+            "0x0123456789abcdef0123456789abcdef01234567"
+        ));
+        assert!(is_valid_wallet_address(
+            "0x0123456789ABCDEF0123456789ABCDEF01234567"
+        ));
+        assert!(!is_valid_wallet_address("0x0123"));
+        assert!(!is_valid_wallet_address(
+            "0x0123456789abcdef0123456789abcdef0123456z"
+        ));
+        assert!(!is_valid_wallet_address(
+            "0123456789abcdef0123456789abcdef01234567"
+        ));
+    }
+
+    #[test]
+    fn redact_url_hides_credentials() {
+        let redacted = redact_url_for_display("https://user:pass@example.com/v1/check");
+        assert!(redacted.contains("redacted:redacted@example.com"));
     }
 
     fn format_result(r: &CheckResult) -> String {
