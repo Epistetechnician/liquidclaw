@@ -650,12 +650,14 @@ mod tests {
     #[tokio::test]
     async fn live_mode_requires_explicit_policy_gate_flag() {
         let tool = HyperliquidExecuteTool::new();
-        let mut ctx = JobContext::default();
-        ctx.metadata = serde_json::json!({
-            "hyperliquid_runtime": {
-                "paper_live_policy": "live_allowed"
-            }
-        });
+        let ctx = JobContext {
+            metadata: serde_json::json!({
+                "hyperliquid_runtime": {
+                    "paper_live_policy": "live_allowed"
+                }
+            }),
+            ..JobContext::default()
+        };
         let err = tool
             .execute(
                 serde_json::json!({
