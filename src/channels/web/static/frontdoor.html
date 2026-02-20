@@ -104,6 +104,10 @@
             <input id="leverage-cap" name="leverage_cap" type="number" min="1" max="20" value="2" required>
           </label>
           <label>
+            <span>Copy Max Leverage</span>
+            <input id="max-leverage" name="max_leverage" type="number" min="1" max="20" value="2" required>
+          </label>
+          <label>
             <span>Max Allocation (USD)</span>
             <input id="max-allocation-usd" name="max_allocation_usd" type="number" min="1" max="10000000" value="1000" required>
           </label>
@@ -122,6 +126,26 @@
           <label>
             <span>Symbol Denylist (comma separated, optional)</span>
             <input id="symbol-denylist" name="symbol_denylist" type="text" placeholder="e.g. MEME,PEPE">
+          </label>
+          <label>
+            <span>Custody Mode</span>
+            <select id="custody-mode" name="custody_mode" required>
+              <option value="operator_wallet">operator_wallet</option>
+              <option value="user_wallet">user_wallet</option>
+              <option value="dual_mode">dual_mode</option>
+            </select>
+          </label>
+          <label>
+            <span>Operator Wallet Address</span>
+            <input id="operator-wallet-address" name="operator_wallet_address" type="text" placeholder="0x... (required for operator/dual)">
+          </label>
+          <label>
+            <span>User Wallet Address</span>
+            <input id="user-wallet-address" name="user_wallet_address" type="text" placeholder="0x... (required for user/dual)">
+          </label>
+          <label>
+            <span>Vault Address (optional)</span>
+            <input id="vault-address" name="vault_address" type="text" placeholder="0x...">
           </label>
           <label>
             <span>Information Sharing Scope</span>

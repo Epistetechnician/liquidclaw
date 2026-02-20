@@ -54,6 +54,10 @@ Template placeholders:
 - `{chain_id}`
 - `{version}`
 - `{profile_name}`
+- `{custody_mode}`
+- `{operator_wallet_address}`
+- `{user_wallet_address}`
+- `{vault_address}`
 - `{gateway_auth_key}`
 - `{eigencloud_auth_key}`
 - `{verify_app_base_url}`
@@ -64,8 +68,15 @@ Example:
 
 ```bash
 ECLOUD_FRONTDOOR_IMAGE_REF=docker.io/your-org/liquidclaw:latest
+ECLOUD_FRONTDOOR_ENV_FILE=/app/deploy/ecloud-instance.env
 GATEWAY_FRONTDOOR_PROVISION_COMMAND=/app/scripts/provision-user-ecloud.sh --wallet '{wallet_address}' --session '{session_id}' --config '{config_b64}'
 ```
+
+The bundled provisioner script also:
+
+- Sets per-instance `GATEWAY_AUTH_TOKEN` to the user-provided `gateway_auth_key`.
+- Applies runtime/wallet env overrides from frontdoor config before deploy.
+- Waits for instance health, then imports full settings (including copytrading profile) via `/api/settings/import`.
 
 ### Static Fallback URL
 
@@ -115,8 +126,10 @@ Before provisioning, users must supply:
 - `leverage_cap`
 - `max_allocation_usd`
 - `per_trade_notional_cap_usd`
+- `max_leverage`
 - `max_slippage_bps`
 - `symbol_allowlist`
+- `custody_mode`
 - `information_sharing_scope`
 - `kill_switch_behavior`
 - `gateway_auth_key`
@@ -127,5 +140,8 @@ Optional:
 - `hyperliquid_api_base_url`
 - `hyperliquid_ws_url`
 - `symbol_denylist`
+- `operator_wallet_address` (required for `operator_wallet`/`dual_mode`)
+- `user_wallet_address` (required for `user_wallet`/`dual_mode`)
+- `vault_address`
 - `eigencloud_auth_key`
 - `enable_memory`

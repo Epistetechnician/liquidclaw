@@ -39,6 +39,10 @@ if ! command -v node >/dev/null 2>&1; then
   echo "node is required to decode frontdoor config" >&2
   exit 2
 fi
+if ! command -v curl >/dev/null 2>&1; then
+  echo "curl is required to seed per-user settings" >&2
+  exit 2
+fi
 
 if [[ -z "${ECLOUD_FRONTDOOR_IMAGE_REF:-}" ]]; then
   echo "ECLOUD_FRONTDOOR_IMAGE_REF is required" >&2
@@ -70,11 +74,107 @@ process.stdin.on("end", () => {
 });
 ')"
 
+settings_payload="$(printf '%s' "$config_json" | node -e '
+let data = "";
+process.stdin.on("data", (d) => data += d);
+process.stdin.on("end", () => {
+  const cfg = JSON.parse(data || "{}");
+  const settings = {};
+  const set = (k, v) => {
+    if (v === undefined || v === null) return;
+    settings[k] = v;
+  };
+
+  set("hyperliquid_runtime.network", cfg.hyperliquid_network);
+  set("hyperliquid_runtime.paper_live_policy", cfg.paper_live_policy);
+  set("hyperliquid_runtime.api_base_url", cfg.hyperliquid_api_base_url);
+  set("hyperliquid_runtime.ws_url", cfg.hyperliquid_ws_url);
+  set("hyperliquid_runtime.timeout_ms", cfg.request_timeout_ms);
+  set("hyperliquid_runtime.max_retries", cfg.max_retries);
+  set("hyperliquid_runtime.retry_backoff_ms", cfg.retry_backoff_ms);
+
+  set("wallet_vault_policy.custody_mode", cfg.custody_mode);
+  set("wallet_vault_policy.operator_wallet_address", cfg.operator_wallet_address);
+  set("wallet_vault_policy.user_wallet_address", cfg.user_wallet_address);
+  set("wallet_vault_policy.vault_address", cfg.vault_address);
+  set("wallet_vault_policy.max_position_size_usd", cfg.max_position_size_usd);
+  set("wallet_vault_policy.leverage_cap", cfg.leverage_cap);
+  set("wallet_vault_policy.kill_switch_enabled", cfg.kill_switch_enabled);
+  set("wallet_vault_policy.kill_switch_behavior", cfg.kill_switch_behavior);
+
+  set("copytrading.max_allocation_usd", cfg.max_allocation_usd);
+  set("copytrading.per_trade_notional_cap_usd", cfg.per_trade_notional_cap_usd);
+  set("copytrading.max_leverage", cfg.max_leverage);
+  set("copytrading.symbol_allowlist", cfg.symbol_allowlist);
+  set("copytrading.symbol_denylist", cfg.symbol_denylist);
+  set("copytrading.max_slippage_bps", cfg.max_slippage_bps);
+  set("copytrading.information_sharing_scope", cfg.information_sharing_scope);
+
+  process.stdout.write(JSON.stringify({ settings }));
+});
+')"
+
 env_name="${ECLOUD_ENV:-sepolia}"
 prefix="${ECLOUD_FRONTDOOR_APP_PREFIX:-liquidclaw-user}"
 name="${prefix}-${wallet#0x}"
 name="${name:0:42}-${session:0:8}"
 description="LiquidClaw session ${session:0:12} (${profile_name})"
+instance_type="${ECLOUD_FRONTDOOR_INSTANCE_TYPE:-g1-standard-4t}"
+instance_port="${ECLOUD_FRONTDOOR_INSTANCE_PORT:-3000}"
+log_visibility="${ECLOUD_FRONTDOOR_LOG_VISIBILITY:-public}"
+resource_usage_monitoring="${ECLOUD_FRONTDOOR_RESOURCE_USAGE_MONITORING:-disable}"
+
+effective_env_file="$(mktemp)"
+cleanup() {
+  rm -f "$effective_env_file"
+}
+trap cleanup EXIT
+
+if [[ -n "${ECLOUD_FRONTDOOR_ENV_FILE:-}" ]]; then
+  if [[ ! -f "${ECLOUD_FRONTDOOR_ENV_FILE}" ]]; then
+    echo "ECLOUD_FRONTDOOR_ENV_FILE does not exist: ${ECLOUD_FRONTDOOR_ENV_FILE}" >&2
+    exit 2
+  fi
+  cp "${ECLOUD_FRONTDOOR_ENV_FILE}" "$effective_env_file"
+fi
+
+printf '%s' "$config_json" | node -e '
+let data = "";
+process.stdin.on("data", (d) => data += d);
+process.stdin.on("end", () => {
+  const cfg = JSON.parse(data || "{}");
+  const out = (k, v) => {
+    if (v === undefined || v === null) return;
+    const s = String(v).trim();
+    if (!s || /[\r\n]/.test(s)) return;
+    process.stdout.write(`${k}=${s}\n`);
+  };
+  const outInt = (k, v) => {
+    if (v === undefined || v === null) return;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    process.stdout.write(`${k}=${Math.trunc(n)}\n`);
+  };
+
+  process.stdout.write("GATEWAY_FRONTDOOR_ENABLED=false\n");
+  out("GATEWAY_AUTH_TOKEN", cfg.gateway_auth_key);
+  out("HYPERLIQUID_NETWORK", cfg.hyperliquid_network);
+  out("HYPERLIQUID_PAPER_LIVE_POLICY", cfg.paper_live_policy);
+  out("HYPERLIQUID_API_BASE_URL", cfg.hyperliquid_api_base_url);
+  out("HYPERLIQUID_WS_URL", cfg.hyperliquid_ws_url);
+  outInt("HYPERLIQUID_TIMEOUT_MS", cfg.request_timeout_ms);
+  outInt("HYPERLIQUID_MAX_RETRIES", cfg.max_retries);
+  outInt("HYPERLIQUID_RETRY_BACKOFF_MS", cfg.retry_backoff_ms);
+  out("HYPERLIQUID_CUSTODY_MODE", cfg.custody_mode);
+  out("HYPERLIQUID_OPERATOR_WALLET_ADDRESS", cfg.operator_wallet_address);
+  out("HYPERLIQUID_USER_WALLET_ADDRESS", cfg.user_wallet_address);
+  out("HYPERLIQUID_VAULT_ADDRESS", cfg.vault_address);
+  outInt("HYPERLIQUID_MAX_POSITION_SIZE_USD", cfg.max_position_size_usd);
+  outInt("HYPERLIQUID_LEVERAGE_CAP", cfg.leverage_cap);
+  out("HYPERLIQUID_KILL_SWITCH_ENABLED", cfg.kill_switch_enabled === false ? "false" : "true");
+  out("HYPERLIQUID_KILL_SWITCH_BEHAVIOR", cfg.kill_switch_behavior);
+});
+' >> "$effective_env_file"
 
 deploy_args=(
   compute app deploy
@@ -82,12 +182,12 @@ deploy_args=(
   --name "$name"
   --description "$description"
   --image-ref "$ECLOUD_FRONTDOOR_IMAGE_REF"
+  --env-file "$effective_env_file"
+  --instance-type "$instance_type"
+  --log-visibility "$log_visibility"
+  --resource-usage-monitoring "$resource_usage_monitoring"
   --skip-profile
 )
-
-if [[ -n "${ECLOUD_FRONTDOOR_ENV_FILE:-}" ]]; then
-  deploy_args+=(--env-file "$ECLOUD_FRONTDOOR_ENV_FILE")
-fi
 
 deploy_output="$(ecloud "${deploy_args[@]}" 2>&1)" || {
   echo "$deploy_output" >&2
@@ -114,10 +214,42 @@ if [[ -z "$instance_ip" ]]; then
   exit 1
 fi
 
-instance_port="${ECLOUD_FRONTDOOR_INSTANCE_PORT:-3000}"
 instance_url="http://${instance_ip}:${instance_port}/gateway"
 if [[ -n "$gateway_auth_key" ]]; then
-  instance_url="${instance_url}?token=${gateway_auth_key}"
+  encoded_gateway_auth_key="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1] || ""));' "$gateway_auth_key")"
+  instance_url="${instance_url}?token=${encoded_gateway_auth_key}"
+fi
+
+health_url="http://${instance_ip}:${instance_port}/api/health"
+import_url="http://${instance_ip}:${instance_port}/api/settings/import"
+healthy=0
+for _attempt in $(seq 1 30); do
+  if curl -fsS --max-time 8 "$health_url" >/dev/null 2>&1; then
+    healthy=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$healthy" -ne 1 ]]; then
+  echo "instance did not become healthy at ${health_url}" >&2
+  exit 1
+fi
+
+imported=0
+for _attempt in $(seq 1 20); do
+  if curl -fsS --max-time 12 \
+    -H "Authorization: Bearer ${gateway_auth_key}" \
+    -H "Content-Type: application/json" \
+    --data "$settings_payload" \
+    "$import_url" >/dev/null 2>&1; then
+    imported=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$imported" -ne 1 ]]; then
+  echo "failed importing session settings into app ${app_id}" >&2
+  exit 1
 fi
 
 verify_base="${GATEWAY_FRONTDOOR_VERIFY_APP_BASE_URL:-https://verify-sepolia.eigencloud.xyz/app}"

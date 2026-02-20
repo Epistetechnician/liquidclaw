@@ -734,11 +734,19 @@ pub struct FrontdoorUserConfig {
     pub leverage_cap: u32,
     pub max_allocation_usd: u64,
     pub per_trade_notional_cap_usd: u64,
+    pub max_leverage: u32,
     pub max_slippage_bps: u32,
     #[serde(default)]
     pub symbol_allowlist: Vec<String>,
     #[serde(default)]
     pub symbol_denylist: Vec<String>,
+    pub custody_mode: String,
+    #[serde(default)]
+    pub operator_wallet_address: Option<String>,
+    #[serde(default)]
+    pub user_wallet_address: Option<String>,
+    #[serde(default)]
+    pub vault_address: Option<String>,
     pub information_sharing_scope: String,
     pub kill_switch_enabled: bool,
     pub kill_switch_behavior: String,

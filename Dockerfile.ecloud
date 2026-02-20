@@ -19,7 +19,7 @@ RUN cargo build --release --bin liquidclaw
 FROM --platform=linux/amd64 debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3 nodejs npm \
+    ca-certificates curl libssl3 nodejs npm \
     && npm install -g @layr-labs/ecloud-cli \
     && rm -rf /var/lib/apt/lists/*
 
@@ -27,6 +27,7 @@ WORKDIR /app
 
 COPY --from=builder /app/target/release/liquidclaw /usr/local/bin/liquidclaw
 COPY --from=builder /app/migrations /app/migrations
+COPY deploy /app/deploy
 COPY scripts /app/scripts
 
 # Root user is required by EigenCompute TEE runtime constraints.

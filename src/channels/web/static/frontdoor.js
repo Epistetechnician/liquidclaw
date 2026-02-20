@@ -287,11 +287,16 @@ function readConfig() {
   const retryBackoffMs = readInteger("retry-backoff-ms", 0, 30000);
   const maxPosition = readInteger("max-position-usd", 1, 10000000);
   const leverageCap = readInteger("leverage-cap", 1, 20);
+  const maxLeverage = readInteger("max-leverage", 1, 20);
   const maxAllocation = readInteger("max-allocation-usd", 1, 10000000);
   const perTradeCap = readInteger("per-trade-cap-usd", 1, 10000000);
   const maxSlippage = readInteger("max-slippage-bps", 1, 5000);
   const symbolAllowlist = parseSymbols(getValue("symbol-allowlist"));
   const symbolDenylist = parseSymbols(optionalValue("symbol-denylist") || "");
+  const custodyMode = getValue("custody-mode");
+  const operatorWalletAddress = normalizeOptionalWallet(optionalValue("operator-wallet-address"));
+  const userWalletAddress = normalizeOptionalWallet(optionalValue("user-wallet-address"));
+  const vaultAddress = normalizeOptionalWallet(optionalValue("vault-address"));
   const informationSharingScope = getValue("information-sharing-scope");
   const killSwitchEnabled = document.getElementById("kill-switch-enabled").checked;
   const killSwitchBehavior = getValue("kill-switch-behavior");
@@ -305,8 +310,20 @@ function readConfig() {
   if (perTradeCap > maxAllocation) {
     throw new Error("Per-trade cap must be less than or equal to max allocation.");
   }
+  if (maxLeverage > leverageCap) {
+    throw new Error("Copy max leverage must be less than or equal to leverage cap.");
+  }
   if (!symbolAllowlist.length) {
     throw new Error("Symbol allowlist must include at least one market.");
+  }
+  if (custodyMode !== "operator_wallet" && custodyMode !== "user_wallet" && custodyMode !== "dual_mode") {
+    throw new Error("Invalid custody mode.");
+  }
+  if ((custodyMode === "operator_wallet" || custodyMode === "dual_mode") && !operatorWalletAddress) {
+    throw new Error("Operator wallet address is required for operator_wallet/dual_mode.");
+  }
+  if ((custodyMode === "user_wallet" || custodyMode === "dual_mode") && !userWalletAddress) {
+    throw new Error("User wallet address is required for user_wallet/dual_mode.");
   }
   if (gatewayAuthKey.length < 16 || gatewayAuthKey.length > 128 || /\s/.test(gatewayAuthKey)) {
     throw new Error("Gateway auth key must be 16-128 chars with no whitespace.");
@@ -325,9 +342,14 @@ function readConfig() {
     leverage_cap: leverageCap,
     max_allocation_usd: maxAllocation,
     per_trade_notional_cap_usd: perTradeCap,
+    max_leverage: maxLeverage,
     max_slippage_bps: maxSlippage,
     symbol_allowlist: symbolAllowlist,
     symbol_denylist: symbolDenylist,
+    custody_mode: custodyMode,
+    operator_wallet_address: operatorWalletAddress,
+    user_wallet_address: userWalletAddress,
+    vault_address: vaultAddress,
     information_sharing_scope: informationSharingScope,
     kill_switch_enabled: killSwitchEnabled,
     kill_switch_behavior: killSwitchBehavior,
@@ -368,6 +390,18 @@ function parseSymbols(value) {
     .split(",")
     .map((v) => v.trim().toUpperCase())
     .filter((v) => v.length > 0);
+}
+
+function normalizeOptionalWallet(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(lower)) {
+    throw new Error("Wallet addresses must be 0x-prefixed 40-hex values.");
+  }
+  return lower;
 }
 
 function showLoadingPanel() {

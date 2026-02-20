@@ -544,6 +544,19 @@ async fn execute_provision_command(
         ("{chain_id}", chain_id.to_string()),
         ("{version}", version.to_string()),
         ("{profile_name}", config.profile_name.clone()),
+        ("{custody_mode}", config.custody_mode.clone()),
+        (
+            "{operator_wallet_address}",
+            config.operator_wallet_address.clone().unwrap_or_default(),
+        ),
+        (
+            "{user_wallet_address}",
+            config.user_wallet_address.clone().unwrap_or_default(),
+        ),
+        (
+            "{vault_address}",
+            config.vault_address.clone().unwrap_or_default(),
+        ),
         ("{gateway_auth_key}", config.gateway_auth_key.clone()),
         ("{eigencloud_auth_key}", eigencloud_auth_key),
         ("{verify_app_base_url}", verify_app_base_url),
@@ -715,6 +728,12 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
     if config.per_trade_notional_cap_usd > config.max_allocation_usd {
         return Err("per_trade_notional_cap_usd must be <= max_allocation_usd".to_string());
     }
+    if config.max_leverage == 0 || config.max_leverage > 20 {
+        return Err("max_leverage must be between 1 and 20".to_string());
+    }
+    if config.max_leverage > config.leverage_cap {
+        return Err("max_leverage must be <= leverage_cap".to_string());
+    }
     if config.max_slippage_bps == 0 || config.max_slippage_bps > 5_000 {
         return Err("max_slippage_bps must be between 1 and 5000".to_string());
     }
@@ -723,6 +742,34 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
     let denylist = normalize_symbols(&config.symbol_denylist, "symbol_denylist", false)?;
     if !allowlist.is_disjoint(&denylist) {
         return Err("symbol_allowlist and symbol_denylist must not overlap".to_string());
+    }
+
+    let custody_mode = config.custody_mode.trim().to_ascii_lowercase();
+    if custody_mode != "operator_wallet"
+        && custody_mode != "user_wallet"
+        && custody_mode != "dual_mode"
+    {
+        return Err("custody_mode must be operator_wallet, user_wallet, or dual_mode".to_string());
+    }
+    let operator_wallet = normalize_optional_wallet(
+        config.operator_wallet_address.as_deref(),
+        "operator_wallet_address",
+    )?;
+    let user_wallet =
+        normalize_optional_wallet(config.user_wallet_address.as_deref(), "user_wallet_address")?;
+    normalize_optional_wallet(config.vault_address.as_deref(), "vault_address")?;
+    if (custody_mode == "operator_wallet" || custody_mode == "dual_mode")
+        && operator_wallet.is_none()
+    {
+        return Err(
+            "operator_wallet_address is required for custody_mode operator_wallet/dual_mode"
+                .to_string(),
+        );
+    }
+    if (custody_mode == "user_wallet" || custody_mode == "dual_mode") && user_wallet.is_none() {
+        return Err(
+            "user_wallet_address is required for custody_mode user_wallet/dual_mode".to_string(),
+        );
     }
 
     let information_sharing_scope = config.information_sharing_scope.trim().to_ascii_lowercase();
@@ -763,6 +810,15 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
         return Err("accept_terms must be true".to_string());
     }
     Ok(())
+}
+
+fn normalize_optional_wallet(value: Option<&str>, field: &str) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    normalize_wallet_address(raw)
+        .map(Some)
+        .ok_or_else(|| format!("{field} must be a 0x-prefixed 40-hex address"))
 }
 
 fn validate_optional_url(value: &str, schemes: &[&str], field: &str) -> Result<(), String> {
