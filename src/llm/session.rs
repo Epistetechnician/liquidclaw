@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use reqwest::Client;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -61,7 +62,27 @@ const AUTH_ERR_CALLBACK_FAILED: &str = "auth.callback_failed";
 const AUTH_ERR_WALLET_UNSUPPORTED: &str = "auth.near_wallet_unsupported";
 
 fn coded_auth_reason(code: &str, detail: impl std::fmt::Display) -> String {
-    format!("{}: {}", code, detail)
+    format!("{}: {}", code, redact_sensitive_detail(&detail.to_string()))
+}
+
+fn redact_sensitive_detail(raw: &str) -> String {
+    let mut value = raw.to_string();
+    let patterns = [
+        (r"(?i)\b(bearer)\s+[a-z0-9._\-~+/]+=*", "$1 [REDACTED]"),
+        (
+            r"(?i)\b(token|api[_\-]?key|secret|password)\b(\s*[:=]\s*)([^,\s]+)",
+            "$1$2[REDACTED]",
+        ),
+        (r"(?i)\bsk-[a-z0-9\-]{10,}\b", "sk-[REDACTED]"),
+    ];
+
+    for (pattern, replacement) in patterns {
+        if let Ok(re) = Regex::new(pattern) {
+            value = re.replace_all(&value, replacement).to_string();
+        }
+    }
+
+    value
 }
 
 fn normalize_session_token(raw: &str) -> Result<String, String> {
@@ -236,7 +257,8 @@ impl SessionManager {
                 Ok(())
             }
             Err(e) => {
-                println!("Session expired or invalid: {}", e);
+                let safe_error = redact_sensitive_detail(&e.to_string());
+                println!("Session expired or invalid: {}", safe_error);
                 self.initiate_login().await
             }
         }
@@ -781,6 +803,15 @@ mod tests {
         let parsed = parse_session_data_from_value(value).unwrap();
         assert_eq!(parsed.session_token, "legacy_token_xyz");
         assert_eq!(parsed.auth_provider.as_deref(), Some("github"));
+    }
+
+    #[test]
+    fn test_redact_sensitive_detail_masks_tokens() {
+        let message = "request failed bearer abc.def token=abc123 api_key: xyz987";
+        let redacted = redact_sensitive_detail(message);
+        assert!(!redacted.contains("abc.def"));
+        assert!(!redacted.contains("abc123"));
+        assert!(!redacted.contains("xyz987"));
     }
 
     #[tokio::test]

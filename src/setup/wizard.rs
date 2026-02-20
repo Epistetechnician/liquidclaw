@@ -1530,14 +1530,14 @@ impl SetupWizard {
     /// Step 8: Hyperliquid runtime profile configuration.
     fn step_hyperliquid_runtime_profile(&mut self) -> Result<(), SetupError> {
         print_info("Configure Hyperliquid network/runtime behavior.");
-        print_info("Defaults are conservative: testnet + paper-first policy.");
+        print_info("Defaults are conservative: testnet + paper-only policy.");
         println!();
 
         let current = &self.settings.hyperliquid_runtime;
         let current_network = normalize_hyperliquid_network(&current.network)
             .unwrap_or_else(|| "testnet".to_string());
         let current_policy = normalize_paper_live_policy(&current.paper_live_policy)
-            .unwrap_or_else(|| "paper_first".to_string());
+            .unwrap_or_else(|| "paper_only".to_string());
 
         print_info(&format!(
             "Current profile: network={}, policy={}, timeout={}ms",
@@ -1723,7 +1723,7 @@ impl SetupWizard {
             )
             .map_err(SetupError::Io)?;
             if !confirmed {
-                paper_live_policy = "paper_first".to_string();
+                paper_live_policy = "paper_only".to_string();
             }
         }
 
@@ -2320,7 +2320,7 @@ impl SetupWizard {
         let runtime_network = normalize_hyperliquid_network(&runtime.network)
             .unwrap_or_else(|| "testnet".to_string());
         let runtime_policy = normalize_paper_live_policy(&runtime.paper_live_policy)
-            .unwrap_or_else(|| "paper_first".to_string());
+            .unwrap_or_else(|| "paper_only".to_string());
         let runtime_api = runtime
             .api_base_url
             .clone()

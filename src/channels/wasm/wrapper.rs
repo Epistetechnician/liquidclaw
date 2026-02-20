@@ -114,10 +114,8 @@ impl ChannelStoreData {
         let mut result = input.to_string();
 
         tracing::debug!(
-            input_preview = %input.chars().take(100).collect::<String>(),
             context = %context,
             credential_count = self.credentials.len(),
-            credential_names = ?self.credentials.keys().collect::<Vec<_>>(),
             "Injecting credentials"
         );
 
@@ -165,6 +163,21 @@ impl ChannelStoreData {
             }
         }
         result
+    }
+
+    /// Render URL for logs without path/query/userinfo, to avoid leaking secrets.
+    fn redact_url_for_logs(url: &str) -> String {
+        match url::Url::parse(url) {
+            Ok(parsed) => {
+                let scheme = parsed.scheme();
+                let host = parsed.host_str().unwrap_or("invalid-host");
+                match parsed.port() {
+                    Some(port) => format!("{scheme}://{host}:{port}"),
+                    None => format!("{scheme}://{host}"),
+                }
+            }
+            Err(_) => "[invalid-url]".to_string(),
+        }
     }
 }
 
@@ -216,7 +229,7 @@ impl near::agent::channel_host::Host for ChannelStoreData {
     ) -> Result<near::agent::channel_host::HttpResponse, String> {
         tracing::info!(
             method = %method,
-            original_url = %url,
+            target = %ChannelStoreData::redact_url_for_logs(&url),
             body_len = body.as_ref().map(|b| b.len()).unwrap_or(0),
             "WASM http_request called"
         );
@@ -383,16 +396,6 @@ impl near::agent::channel_host::Host for ChannelStoreData {
                 body_len = body.len(),
                 "HTTP response received"
             );
-
-            // Log response body for debugging (truncated at char boundary)
-            if let Ok(body_str) = std::str::from_utf8(&body) {
-                let truncated = if body_str.chars().count() > 500 {
-                    format!("{}...", body_str.chars().take(500).collect::<String>())
-                } else {
-                    body_str.to_string()
-                };
-                tracing::debug!(body = %truncated, "Response body");
-            }
 
             // Leak detection on response body (best-effort)
             if let Ok(body_str) = std::str::from_utf8(&body) {
@@ -866,21 +869,10 @@ impl WasmChannel {
             "call_on_http_request invoked (webhook received)"
         );
 
-        // Log the body for debugging (truncated at char boundary)
-        if let Ok(body_str) = std::str::from_utf8(body) {
-            let truncated = if body_str.chars().count() > 1000 {
-                format!("{}...", body_str.chars().take(1000).collect::<String>())
-            } else {
-                body_str.to_string()
-            };
-            tracing::debug!(body = %truncated, "Webhook request body");
-        }
-
         // Log credentials state (without values)
         let creds = self.get_credentials().await;
         tracing::info!(
             credential_count = creds.len(),
-            credential_names = ?creds.keys().collect::<Vec<_>>(),
             "Credentials available for on_http_request"
         );
 
@@ -1068,7 +1060,6 @@ impl WasmChannel {
         let creds = self.get_credentials().await;
         tracing::info!(
             credential_count = creds.len(),
-            credential_names = ?creds.keys().collect::<Vec<_>>(),
             "Credentials available for on_respond"
         );
 
