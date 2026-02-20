@@ -278,7 +278,7 @@ Acceptance:
   - Delivered in runtime:
     - System command parser canonicalizes aliases for positions/exposure/funding/risk plus pause/resume and receipt/verify variants.
     - REPL slash completion/help now exposes the WS-2 command set, including `/verify <receipt-id>` and `/receipts <agent-id>`.
-    - Command handlers return deterministic workflow acknowledgements while Hyperliquid execution and receipt-index backends remain pending in WS-3/WS-5.
+    - Command handlers return deterministic, formatted status surfaces for `/positions`, `/vault`, and `/risk` using configured runtime policy and stored audit telemetry while live market/vault adapters remain pending in WS-3/WS-5.
   - Files: `src/agent/commands.rs`, `src/agent/submission.rs`, `src/channels/repl.rs`
 
 - [x] Add typo-tolerant command suggestions for unknown slash commands.

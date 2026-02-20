@@ -6,6 +6,7 @@
 use std::cmp::max;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rust_decimal::Decimal;
 use tokio::sync::Mutex;
@@ -40,6 +41,7 @@ const COMMAND_SUGGESTIONS: &[&str] = &[
     "receipts",
     "copy-policy",
     "copy-status",
+    "connectors",
     "heartbeat",
     "summarize",
     "suggest",
@@ -164,6 +166,197 @@ fn unknown_command_message(command: &str) -> String {
         "Unknown command: {}. Did you mean one of: {}? Try /help",
         command, formatted
     )
+}
+
+fn mask_hex_address(address: Option<&str>) -> String {
+    let Some(value) = address else {
+        return "not configured".to_string();
+    };
+    if value.len() <= 12 {
+        return value.to_string();
+    }
+    if value.starts_with("0x") && value.len() >= 12 {
+        let head = &value[..6];
+        let tail = &value[value.len() - 4..];
+        return format!("{}...{}", head, tail);
+    }
+    value.to_string()
+}
+
+#[derive(Debug, Clone)]
+enum ConnectorState {
+    Healthy,
+    Degraded,
+    Disabled,
+    AuthFailed,
+}
+
+impl ConnectorState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Disabled => "disabled",
+            Self::AuthFailed => "auth_failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ConnectorProbe {
+    state: ConnectorState,
+    detail: String,
+}
+
+fn effective_hyperliquid_api_base_url(settings: &Settings) -> String {
+    if let Some(ref url) = settings.hyperliquid_runtime.api_base_url {
+        if !url.trim().is_empty() {
+            return url.trim_end_matches('/').to_string();
+        }
+    }
+    if settings
+        .hyperliquid_runtime
+        .network
+        .eq_ignore_ascii_case("mainnet")
+    {
+        "https://api.hyperliquid.xyz".to_string()
+    } else {
+        "https://api.hyperliquid-testnet.xyz".to_string()
+    }
+}
+
+fn effective_hyperclaw_base_url() -> Option<String> {
+    let candidates = [
+        std::env::var("HYPERCLAW_BRIDGE_URL").ok(),
+        std::env::var("HYPERCLAW_BASE_URL").ok(),
+    ];
+
+    for raw in candidates.into_iter().flatten() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if url::Url::parse(trimmed).is_ok() {
+            return Some(trimmed.trim_end_matches('/').to_string());
+        }
+    }
+    None
+}
+
+fn effective_hyperclaw_api_key() -> Option<String> {
+    let candidates = [
+        std::env::var("HYPERCLAW_API_KEY").ok(),
+        std::env::var("MCP_API_KEY").ok(),
+    ];
+    for raw in candidates.into_iter().flatten() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+async fn probe_hyperliquid_native(settings: &Settings) -> ConnectorProbe {
+    let base_url = effective_hyperliquid_api_base_url(settings);
+    let timeout_ms = settings.hyperliquid_runtime.timeout_ms.clamp(500, 15_000);
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            return ConnectorProbe {
+                state: ConnectorState::Degraded,
+                detail: format!("client init failed: {}", error),
+            };
+        }
+    };
+
+    let endpoint = format!("{}/info", base_url);
+    let start = std::time::Instant::now();
+    let response = client
+        .post(&endpoint)
+        .json(&serde_json::json!({ "type": "meta" }))
+        .send()
+        .await;
+    let latency_ms = start.elapsed().as_millis();
+
+    match response {
+        Ok(resp) if resp.status().is_success() => ConnectorProbe {
+            state: ConnectorState::Healthy,
+            detail: format!("{} ({} ms)", endpoint, latency_ms),
+        },
+        Ok(resp) => ConnectorProbe {
+            state: ConnectorState::Degraded,
+            detail: format!("{} returned HTTP {}", endpoint, resp.status()),
+        },
+        Err(error) => ConnectorProbe {
+            state: ConnectorState::Degraded,
+            detail: format!("{} unreachable: {}", endpoint, error),
+        },
+    }
+}
+
+async fn probe_hyperclaw_bridge() -> ConnectorProbe {
+    let Some(base_url) = effective_hyperclaw_base_url() else {
+        return ConnectorProbe {
+            state: ConnectorState::Disabled,
+            detail: "set HYPERCLAW_BASE_URL (or HYPERCLAW_BRIDGE_URL)".to_string(),
+        };
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            return ConnectorProbe {
+                state: ConnectorState::Degraded,
+                detail: format!("client init failed: {}", error),
+            };
+        }
+    };
+
+    let health_url = format!("{}/api/health", base_url);
+    let health_response = client.get(&health_url).send().await;
+    if let Err(error) = health_response {
+        return ConnectorProbe {
+            state: ConnectorState::Degraded,
+            detail: format!("{} unreachable: {}", health_url, error),
+        };
+    }
+
+    let key = effective_hyperclaw_api_key();
+    let mcp_url = format!("{}/api/mcp", base_url);
+    let mut request = client
+        .post(&mcp_url)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    if let Some(ref k) = key {
+        request = request
+            .header("x-api-key", k)
+            .header("authorization", format!("Bearer {}", k));
+    }
+
+    match request.send().await {
+        Ok(resp) if resp.status().is_success() => ConnectorProbe {
+            state: ConnectorState::Healthy,
+            detail: format!("{} (MCP authorized)", base_url),
+        },
+        Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => ConnectorProbe {
+            state: ConnectorState::AuthFailed,
+            detail: format!("{} rejected API key", mcp_url),
+        },
+        Ok(resp) => ConnectorProbe {
+            state: ConnectorState::Degraded,
+            detail: format!("{} returned HTTP {}", mcp_url, resp.status()),
+        },
+        Err(error) => ConnectorProbe {
+            state: ConnectorState::Degraded,
+            detail: format!("{} unreachable: {}", mcp_url, error),
+        },
+    }
 }
 
 impl Agent {
@@ -508,13 +701,7 @@ impl Agent {
         &self,
         user_id: &str,
     ) -> CopyTradingInitializationProfile {
-        let mut settings = Settings::default();
-        if let Some(store) = self.store()
-            && let Ok(map) = store.get_all_settings(user_id).await
-        {
-            settings = Settings::from_db_map(&map);
-        }
-
+        let settings = self.load_settings_for_user(user_id).await;
         let copy = settings.copytrading;
         CopyTradingInitializationProfile {
             max_allocation_usd: Decimal::from(copy.max_allocation_usd),
@@ -527,6 +714,228 @@ impl Agent {
                 &copy.information_sharing_scope,
             ),
         }
+    }
+
+    async fn load_settings_for_user(&self, user_id: &str) -> Settings {
+        if let Some(store) = self.store()
+            && let Ok(map) = store.get_all_settings(user_id).await
+        {
+            return Settings::from_db_map(&map);
+        }
+        Settings::default()
+    }
+
+    async fn render_connector_status_for_user(&self, user_id: &str) -> String {
+        let settings = self.load_settings_for_user(user_id).await;
+        let native = probe_hyperliquid_native(&settings).await;
+        let bridge = probe_hyperclaw_bridge().await;
+
+        format!(
+            "## Connectors\n\n\
+             | Connector | State | Detail |\n\
+             | --- | --- | --- |\n\
+             | Hyperliquid native API | {} | {} |\n\
+             | HyperClaw bridge | {} | {} |",
+            native.state.as_str(),
+            native.detail,
+            bridge.state.as_str(),
+            bridge.detail
+        )
+    }
+
+    async fn render_positions_status_for_user(&self, user_id: &str) -> Result<String, Error> {
+        let settings = self.load_settings_for_user(user_id).await;
+        let runtime = &settings.hyperliquid_runtime;
+        let copy = &settings.copytrading;
+        let connector_status = self.render_connector_status_for_user(user_id).await;
+
+        let (receipt_count, last_receipt_at) = if let Some(store) = self.store() {
+            let records = store.list_intent_audit_records(user_id, 50).await?;
+            let last = records.first().map(|r| r.created_at);
+            (records.len(), last)
+        } else {
+            (0usize, None)
+        };
+
+        let mut lines = vec![
+            "## Positions".to_string(),
+            String::new(),
+            "| Field | Value |".to_string(),
+            "| --- | --- |".to_string(),
+            format!("| Network | {} |", runtime.network),
+            format!(
+                "| Execution policy | {} |",
+                runtime.paper_live_policy.replace('_', " ")
+            ),
+            "| Data feed | Pending live position adapter |".to_string(),
+            format!("| Mirrored receipts (last 50) | {} |", receipt_count),
+            format!(
+                "| Last mirrored receipt | {} |",
+                last_receipt_at
+                    .map(|ts| ts.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                    .unwrap_or_else(|| "none".to_string())
+            ),
+            String::new(),
+            "### Guardrails".to_string(),
+            format!("- Allocation cap: {} USD", copy.max_allocation_usd),
+            format!(
+                "- Per-trade notional cap: {} USD",
+                copy.per_trade_notional_cap_usd
+            ),
+            format!("- Leverage cap: {}x", copy.max_leverage),
+            format!("- Slippage cap: {} bps", copy.max_slippage_bps),
+            format!(
+                "- Symbol allowlist: {}",
+                if copy.symbol_allowlist.is_empty() {
+                    "none".to_string()
+                } else {
+                    copy.symbol_allowlist.join(", ")
+                }
+            ),
+            format!(
+                "- Symbol denylist: {}",
+                if copy.symbol_denylist.is_empty() {
+                    "none".to_string()
+                } else {
+                    copy.symbol_denylist.join(", ")
+                }
+            ),
+        ];
+
+        if self.store().is_none() {
+            lines.push(String::new());
+            lines.push("Telemetry note: database store is not connected.".to_string());
+        }
+        lines.push(String::new());
+        lines.push(connector_status);
+
+        Ok(lines.join("\n"))
+    }
+
+    async fn render_vault_status_for_user(&self, user_id: &str) -> Result<String, Error> {
+        let settings = self.load_settings_for_user(user_id).await;
+        let wallet = &settings.wallet_vault_policy;
+        let verification = &settings.verification_backend;
+        let connector_status = self.render_connector_status_for_user(user_id).await;
+
+        let (receipt_count, last_receipt_at) = if let Some(store) = self.store() {
+            let records = store.list_intent_audit_records(user_id, 50).await?;
+            let last = records.first().map(|r| r.created_at);
+            (records.len(), last)
+        } else {
+            (0usize, None)
+        };
+
+        Ok(format!(
+            "## Vault\n\n\
+             | Field | Value |\n\
+             | --- | --- |\n\
+             | Custody mode | {} |\n\
+             | Operator wallet | {} |\n\
+             | User wallet | {} |\n\
+             | Vault address | {} |\n\
+             | Kill switch | {} ({}) |\n\
+             | Verification backend | {} |\n\
+             | Signed fallback receipts | {} |\n\
+             | Mirrored receipts (last 50) | {} |\n\
+             | Last mirrored receipt | {} |\n\n\
+             Telemetry note: live vault telemetry adapter is pending.\n\n\
+             {}",
+            wallet.custody_mode,
+            mask_hex_address(wallet.operator_wallet_address.as_deref()),
+            mask_hex_address(wallet.user_wallet_address.as_deref()),
+            mask_hex_address(wallet.vault_address.as_deref()),
+            if wallet.kill_switch_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            wallet.kill_switch_behavior,
+            verification.backend,
+            if verification.fallback_require_signed_receipts {
+                "required"
+            } else {
+                "optional"
+            },
+            receipt_count,
+            last_receipt_at
+                .map(|ts| ts.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_else(|| "none".to_string()),
+            connector_status,
+        ))
+    }
+
+    async fn render_risk_status_for_user(&self, user_id: &str) -> Result<String, Error> {
+        let settings = self.load_settings_for_user(user_id).await;
+        let runtime = &settings.hyperliquid_runtime;
+        let wallet = &settings.wallet_vault_policy;
+        let copy = &settings.copytrading;
+        let connector_status = self.render_connector_status_for_user(user_id).await;
+
+        let (mirror_count, mirror_pnl_usd, fee_usd) = if let Some(store) = self.store() {
+            let records = store.list_intent_audit_records(user_id, 100).await?;
+            let mut pnl_total = Decimal::ZERO;
+            let mut fee_total = Decimal::ZERO;
+            for record in &records {
+                if let Some(ref pnl) = record.mirrored_pnl_usd
+                    && let Ok(value) = Decimal::from_str(pnl)
+                {
+                    pnl_total += value;
+                }
+                if let Some(ref fee) = record.revenue_share_fee_usd
+                    && let Ok(value) = Decimal::from_str(fee)
+                {
+                    fee_total += value;
+                }
+            }
+            (records.len(), pnl_total.normalize(), fee_total.normalize())
+        } else {
+            (0usize, Decimal::ZERO, Decimal::ZERO)
+        };
+
+        Ok(format!(
+            "## Risk\n\n\
+             | Control | Value |\n\
+             | --- | --- |\n\
+             | Network | {} |\n\
+             | Paper/live policy | {} |\n\
+             | Request timeout | {} ms |\n\
+             | Max retries | {} |\n\
+             | Retry backoff | {} ms |\n\
+             | Max position size | {} USD |\n\
+             | Leverage cap | {}x |\n\
+             | Kill switch | {} ({}) |\n\
+             | Copy allocation cap | {} USD |\n\
+             | Copy per-trade cap | {} USD |\n\
+             | Copy slippage cap | {} bps |\n\
+             | Copy sharing scope | {} |\n\
+             | Mirrored executions | {} |\n\
+             | Mirrored PnL | {} USD |\n\
+             | Revenue-share fees | {} USD |\n\n\
+             Telemetry note: live risk feed integration is pending; policy checks are active.\n\n\
+             {}",
+            runtime.network,
+            runtime.paper_live_policy,
+            runtime.timeout_ms,
+            runtime.max_retries,
+            runtime.retry_backoff_ms,
+            wallet.max_position_size_usd,
+            wallet.leverage_cap,
+            if wallet.kill_switch_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            wallet.kill_switch_behavior,
+            copy.max_allocation_usd,
+            copy.per_trade_notional_cap_usd,
+            copy.max_slippage_bps,
+            copy.information_sharing_scope,
+            mirror_count,
+            mirror_pnl_usd,
+            fee_usd,
+            connector_status,
+        ))
     }
 
     async fn summarize_copytrade_audit_for_user(&self, user_id: &str) -> Result<String, Error> {
@@ -626,6 +1035,7 @@ impl Agent {
                 "  /receipts <id>    List receipts for an agent\n",
                 "  /copy-policy ...  Compile deterministic copytrading checks\n",
                 "  /copy-status      Show mirrored PnL/fee attribution summary\n",
+                "  /connectors       Show HyperClaw + Hyperliquid connector health\n",
                 "\n",
                 "  /quit             Exit",
             ))),
@@ -718,7 +1128,7 @@ impl Agent {
             }
 
             "positions" => Ok(SubmissionResult::response(
-                "Positions workflow is available. Live position data integration is pending.",
+                self.render_positions_status_for_user(user_id).await?,
             )),
 
             "exposure" => Ok(SubmissionResult::response(
@@ -730,11 +1140,11 @@ impl Agent {
             )),
 
             "vault" => Ok(SubmissionResult::response(
-                "Vault workflow is available. Vault telemetry integration is pending.",
+                self.render_vault_status_for_user(user_id).await?,
             )),
 
             "risk" => Ok(SubmissionResult::response(
-                "Risk workflow is available. Risk policy telemetry integration is pending.",
+                self.render_risk_status_for_user(user_id).await?,
             )),
 
             "pause-agent" => Ok(SubmissionResult::ok_with_message(
@@ -792,6 +1202,10 @@ impl Agent {
                 self.summarize_copytrade_audit_for_user(user_id).await?,
             )),
 
+            "connectors" => Ok(SubmissionResult::response(
+                self.render_connector_status_for_user(user_id).await,
+            )),
+
             _ => Ok(SubmissionResult::error(unknown_command_message(command))),
         }
     }
@@ -819,7 +1233,7 @@ impl Agent {
 mod tests {
     use super::{
         canonicalize_system_command_name, command_suggestions, levenshtein_distance,
-        unknown_command_message,
+        mask_hex_address, unknown_command_message,
     };
 
     #[test]
@@ -863,5 +1277,15 @@ mod tests {
 
         let message = unknown_command_message("zzzzzzzzzz");
         assert!(message.contains("Try /help"));
+    }
+
+    #[test]
+    fn test_mask_hex_address() {
+        assert_eq!(mask_hex_address(None), "not configured");
+        assert_eq!(
+            mask_hex_address(Some("0x1234567890abcdef1234567890abcdef12345678")),
+            "0x1234...5678"
+        );
+        assert_eq!(mask_hex_address(Some("abc")), "abc");
     }
 }

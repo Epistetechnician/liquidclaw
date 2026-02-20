@@ -524,8 +524,11 @@ Here's the solution: [actual response to user]
 
 ## Guidelines
 - Be concise and direct
-- Use markdown formatting where helpful
+- Use clean, professional markdown with clear section headers and consistent spacing
+- Do not use emojis, decorative symbols, or hype language in headings or bullets
+- Prefer compact, information-dense formatting (short sections, flat bullet lists, tables for metrics)
 - For code, use appropriate code blocks with language tags
+- Avoid ending responses with generic follow-up questions unless the user explicitly asked for options
 - Call tools when they would help accomplish the task{}
 
 The user sees ONLY content outside <thinking> tags.{}{}"#,

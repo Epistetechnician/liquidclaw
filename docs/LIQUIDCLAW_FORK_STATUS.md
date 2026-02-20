@@ -134,6 +134,26 @@ flowchart TB
 - Step 1 (PostgreSQL) now offers local Docker bootstrap when no reachable database is available, including readiness wait and automatic default local URL wiring.
 - After database selection, the wizard now hydrates existing settings from the active database before rendering "Keep current ..." prompts.
 
+## Response formatting policy update (2026-02-20)
+
+- Updated runtime conversation prompt guidelines to enforce cleaner markdown output quality by default:
+  - no emoji/decorative heading markers
+  - concise sectioned formatting with consistent spacing
+  - compact tables/bullets for structured plans and metrics
+
+## WS-2 command output update (2026-02-20)
+
+- `/positions`, `/vault`, and `/risk` now return structured markdown status surfaces backed by runtime policy settings and persisted copytrade audit telemetry.
+- Placeholder one-line workflow acknowledgements for those commands were removed.
+
+## Connector health surface update (2026-02-20)
+
+- Added dual-connector runtime probing for:
+  - native Hyperliquid API reachability (`POST /info` meta probe)
+  - HyperClaw bridge availability (`/api/health`) and MCP auth (`/api/mcp`)
+- `/positions`, `/vault`, and `/risk` now append live connector health state/details.
+- Added `/connectors` command for direct bridge/native connectivity diagnostics.
+
 ## Ongoing implementation PRD
 
 Active execution planning and scope control now live in:
