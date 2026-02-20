@@ -200,39 +200,61 @@ async function authenticateWithPrivySiwe() {
     throw new Error("Chain ID unavailable for Privy SIWE auth.");
   }
 
-  const wallet = {
-    address: state.walletAddress,
-    chainId: "eip155:" + String(chainNumber),
-    walletClientType: inferWalletClientType(),
-    connectorType: "injected",
-  };
-
-  let user = null;
   const existing = await privy.user.get().catch(() => null);
-  if (existing && existing.user) {
-    if (userHasWallet(existing.user, state.walletAddress)) {
-      user = existing.user;
-    } else {
-      const init = await privy.auth.siwe.init(wallet, window.location.host, window.location.origin);
-      const siweSignature = await signMessage(init.message, state.walletAddress);
-      const linked = await privy.auth.siwe.linkWithSiwe(siweSignature, wallet, init.message);
-      user = linked && linked.user ? linked.user : null;
-    }
-  } else {
-    const init = await privy.auth.siwe.init(wallet, window.location.host, window.location.origin);
-    const siweSignature = await signMessage(init.message, state.walletAddress);
-    const login = await privy.auth.siwe.loginWithSiwe(siweSignature, wallet, init.message);
-    user = login && login.user ? login.user : null;
+  if (existing && existing.user && userHasWallet(existing.user, state.walletAddress)) {
+    await hydratePrivyState(existing.user, privy);
+    return;
   }
 
+  if (existing && existing.user) {
+    // Avoid stale session/user linkage mismatches before SIWE login.
+    await privy.auth.logout().catch(() => null);
+  }
+
+  const domain = resolveSiweDomain();
+  const uri = window.location.origin;
+  const walletCandidates = buildSiweWalletCandidates(chainNumber);
+  let lastError = null;
+  let user = null;
+
+  for (const wallet of walletCandidates) {
+    try {
+      const init = await privy.auth.siwe.init(wallet, domain, uri);
+      const login = await loginWithSiweSignatureRetries(privy, wallet, init.message);
+      user = login && login.user ? login.user : null;
+      if (user) {
+        break;
+      }
+    } catch (err) {
+      lastError = err;
+      if (!isInvalidSiweError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  if (!user) {
+    if (lastError) {
+      throw lastError;
+    }
+    throw new Error("Privy SIWE authentication failed.");
+  }
+
+  hydratePrivyState(user, privy);
+}
+
+async function hydratePrivyState(user, privy) {
   if (!user || !user.id) {
     throw new Error("Privy SIWE authentication did not return a user id.");
   }
-
   state.privyUserId = user.id;
   el.privyUserId.value = user.id;
-  state.privyIdentityToken = (await privy.getIdentityToken().catch(() => null)) || "";
-  state.privyAccessToken = (await privy.getAccessToken().catch(() => null)) || "";
+  const [identityToken, accessToken] = await Promise.all([
+    privy.getIdentityToken().catch(() => null),
+    privy.getAccessToken().catch(() => null),
+  ]);
+  state.privyIdentityToken = identityToken || "";
+  state.privyAccessToken = accessToken || "";
   if (!state.privyIdentityToken && !state.privyAccessToken) {
     throw new Error("Privy token retrieval failed. Please retry authentication.");
   }
@@ -264,7 +286,7 @@ function inferWalletClientType() {
   if (p && p.isMetaMask) return "metamask";
   if (p && p.isCoinbaseWallet) return "coinbase_wallet";
   if (p && p.isBraveWallet) return "brave_wallet";
-  return "unknown";
+  return null;
 }
 
 function userHasWallet(user, address) {
@@ -280,26 +302,119 @@ async function signMessage(message, walletAddress) {
   if (!state.ethereumProvider) {
     throw new Error("Wallet provider unavailable for signing.");
   }
-  const trySign = async (params) => {
-    const signature = await state.ethereumProvider.request({
-      method: "personal_sign",
-      params,
-    });
-    if (!signature || typeof signature !== "string") {
-      throw new Error("Wallet signature failed.");
-    }
-    return signature;
-  };
-
-  try {
-    return await trySign([message, walletAddress]);
-  } catch (_errFirst) {
+  const attempts = [
+    [toHexUtf8(message), walletAddress],
+    [message, walletAddress],
+  ];
+  let lastErr = null;
+  for (const params of attempts) {
     try {
-      return await trySign([walletAddress, message]);
-    } catch (_errSecond) {
-      throw new Error("Wallet signature failed.");
+      const signature = await state.ethereumProvider.request({
+        method: "personal_sign",
+        params,
+      });
+      if (signature && typeof signature === "string") {
+        return signature;
+      }
+    } catch (err) {
+      lastErr = err;
     }
   }
+  throw new Error(lastErr && lastErr.message ? lastErr.message : "Wallet signature failed.");
+}
+
+function buildSiweWalletCandidates(chainNumber) {
+  const walletClientType = inferWalletClientType();
+  const base = {
+    address: state.walletAddress,
+    connectorType: "injected",
+  };
+
+  const candidates = [
+    Object.assign({}, base, {
+      chainId: "eip155:" + String(chainNumber),
+      walletClientType: walletClientType || undefined,
+    }),
+    Object.assign({}, base, {
+      chainId: String(chainNumber),
+      walletClientType: walletClientType || undefined,
+    }),
+    Object.assign({}, base, {
+      chainId: "eip155:" + String(chainNumber),
+      walletClientType: undefined,
+      connectorType: undefined,
+    }),
+  ];
+
+  const deduped = [];
+  const seen = new Set();
+  for (const wallet of candidates) {
+    const key = JSON.stringify({
+      chainId: wallet.chainId,
+      walletClientType: wallet.walletClientType || "",
+      connectorType: wallet.connectorType || "",
+    });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(wallet);
+  }
+  return deduped;
+}
+
+async function loginWithSiweSignatureRetries(privy, wallet, message) {
+  const signingAttempts = [
+    [toHexUtf8(message), state.walletAddress],
+    [message, state.walletAddress],
+    [state.walletAddress, toHexUtf8(message)],
+  ];
+  let lastErr = null;
+
+  for (const params of signingAttempts) {
+    try {
+      const signature = await state.ethereumProvider.request({
+        method: "personal_sign",
+        params,
+      });
+      if (!signature || typeof signature !== "string") {
+        continue;
+      }
+      return await privy.auth.siwe.loginWithSiwe(signature, wallet, message);
+    } catch (err) {
+      lastErr = err;
+      if (!isInvalidSiweError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  if (lastErr) {
+    throw lastErr;
+  }
+  throw new Error("Invalid SIWE message and/or signature");
+}
+
+function resolveSiweDomain() {
+  const host = String(window.location.hostname || "").trim();
+  if (host) return host;
+  return String(window.location.host || "").trim();
+}
+
+function isInvalidSiweError(err) {
+  const message = String((err && err.message) || err || "").toLowerCase();
+  return (
+    message.includes("invalid siwe message") ||
+    message.includes("invalid siwe") ||
+    message.includes("and/or signature")
+  );
+}
+
+function toHexUtf8(value) {
+  const bytes = new TextEncoder().encode(String(value || ""));
+  let out = "0x";
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
 }
 
 function readConfig() {
