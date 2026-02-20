@@ -688,7 +688,7 @@ impl PgBackend {
     fn row_to_intent_audit_record(row: &Row) -> IntentAuditRecord {
         let verification_status = row
             .get::<_, Option<String>>("verification_status")
-            .and_then(|value| VerificationStatus::from_str(&value));
+            .and_then(|value| VerificationStatus::parse(&value));
         let provider_attributions = row
             .get::<_, serde_json::Value>("provider_attributions")
             .as_array()
@@ -860,9 +860,6 @@ impl IntentAuditStore for PgBackend {
             )
             .await?;
 
-        Ok(rows
-            .iter()
-            .map(|row| Self::row_to_intent_audit_record(row))
-            .collect())
+        Ok(rows.iter().map(Self::row_to_intent_audit_record).collect())
     }
 }

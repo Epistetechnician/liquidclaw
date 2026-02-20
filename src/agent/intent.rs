@@ -547,13 +547,21 @@ impl VerificationStatus {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
             "verified" => Some(Self::Verified),
             "failed" => Some(Self::Failed),
             _ => None,
         }
+    }
+}
+
+impl std::str::FromStr for VerificationStatus {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value).ok_or(())
     }
 }
 

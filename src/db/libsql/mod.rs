@@ -272,7 +272,7 @@ fn row_to_intent_audit_record(row: &libsql::Row) -> Result<IntentAuditRecord, Da
     let verification_id = parse_uuid_opt(get_opt_text(row, 7))?;
     let verification_hash = get_opt_text(row, 8);
     let verification_status =
-        get_opt_text(row, 9).and_then(|value| VerificationStatus::from_str(&value));
+        get_opt_text(row, 9).and_then(|value| VerificationStatus::parse(&value));
     let settlement_id = parse_uuid_opt(get_opt_text(row, 10))?;
     let settlement_hash = get_opt_text(row, 11);
     let provider_attributions = get_opt_text(row, 12)
