@@ -49,8 +49,10 @@ pub struct GatewayConfig {
 pub struct GatewayFrontdoorConfig {
     pub require_privy: bool,
     pub privy_app_id: Option<String>,
+    pub privy_client_id: Option<String>,
     pub provision_command: Option<String>,
     pub default_instance_url: Option<String>,
+    pub verify_app_base_url: Option<String>,
     pub session_ttl_secs: u64,
     pub poll_interval_ms: u64,
 }
@@ -88,8 +90,10 @@ impl ChannelsConfig {
                         .map(|s| s.to_lowercase() != "false" && s != "0")
                         .unwrap_or(true),
                     privy_app_id: optional_env("GATEWAY_FRONTDOOR_PRIVY_APP_ID")?,
+                    privy_client_id: optional_env("GATEWAY_FRONTDOOR_PRIVY_CLIENT_ID")?,
                     provision_command: optional_env("GATEWAY_FRONTDOOR_PROVISION_COMMAND")?,
                     default_instance_url: optional_env("GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL")?,
+                    verify_app_base_url: optional_env("GATEWAY_FRONTDOOR_VERIFY_APP_BASE_URL")?,
                     session_ttl_secs: optional_env("GATEWAY_FRONTDOOR_SESSION_TTL_SECS")?
                         .map(|s| s.parse())
                         .transpose()

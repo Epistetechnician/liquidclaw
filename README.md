@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#status-snapshot">Status</a> •
   <a href="#what-liquidclaw-is">What It Is</a> •
+  <a href="#quick-start-npm-sdk">npm SDK</a> •
   <a href="#quick-start-source">Quick Start</a> •
   <a href="#onboarding-flow-10-steps">Onboarding</a> •
   <a href="#channels-and-interfaces">Channels</a> •
@@ -83,6 +84,26 @@ Major module roots:
 - `src/setup/`
 - `src/settings.rs`
 - `src/config/`
+
+## Quick Start (npm SDK)
+
+Install and bootstrap locally in one flow:
+
+```bash
+npx liquidclaw init \
+  --endpoint https://verify.eigencloud.xyz/v1 \
+  --auth-token <your_eigencloud_token>
+```
+
+This command:
+
+- Resolves/installs a native `liquidclaw` binary for your platform.
+- Writes/updates `.env.ecloud` with gateway + EigenCloud verification defaults.
+- Runs the onboarding wizard (`liquidclaw onboard`) with that env loaded.
+
+Additional npm SDK docs:
+
+- `docs/LIQUIDCLAW_NPM_SDK.md`
 
 ## Quick Start (Source)
 

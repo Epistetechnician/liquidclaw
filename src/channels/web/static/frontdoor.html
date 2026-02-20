@@ -33,15 +33,21 @@
           <input id="wallet-chain-id" type="text" placeholder="-" readonly>
         </label>
       </div>
-      <label>
-        <span>Privy User ID</span>
-        <input id="privy-user-id" type="text" placeholder="did:privy:... (required when configured)">
-      </label>
+      <div class="field-grid">
+        <label>
+          <span>Privy User ID</span>
+          <input id="privy-user-id" type="text" placeholder="Will populate after SIWE auth" readonly>
+        </label>
+        <label>
+          <span>Privy Auth Status</span>
+          <input id="privy-auth-status" type="text" value="Not authenticated" readonly>
+        </label>
+      </div>
       <div class="actions">
-        <button id="connect-wallet-btn" class="btn-primary">Connect Wallet</button>
+        <button id="connect-wallet-btn" class="btn-primary">Connect Wallet And Authenticate</button>
       </div>
       <p class="hint">
-        Use a Privy-linked wallet provider in your browser, then sign the generated authorization challenge.
+        This runs wallet connect + Privy SIWE authentication first, then unlocks enclave launch.
       </p>
       <div class="error-text" id="wallet-error"></div>
     </section>
@@ -70,12 +76,81 @@
             </select>
           </label>
           <label>
+            <span>Hyperliquid API Base URL (optional)</span>
+            <input id="hyperliquid-api-base-url" name="hyperliquid_api_base_url" type="text" placeholder="https://api.hyperliquid-testnet.xyz">
+          </label>
+          <label>
+            <span>Hyperliquid WS URL (optional)</span>
+            <input id="hyperliquid-ws-url" name="hyperliquid_ws_url" type="text" placeholder="wss://api.hyperliquid-testnet.xyz/ws">
+          </label>
+          <label>
+            <span>Request Timeout (ms)</span>
+            <input id="request-timeout-ms" name="request_timeout_ms" type="number" min="1000" max="120000" value="10000" required>
+          </label>
+          <label>
+            <span>Max Retries</span>
+            <input id="max-retries" name="max_retries" type="number" min="0" max="10" value="3" required>
+          </label>
+          <label>
+            <span>Retry Backoff (ms)</span>
+            <input id="retry-backoff-ms" name="retry_backoff_ms" type="number" min="0" max="30000" value="500" required>
+          </label>
+          <label>
             <span>Max Position (USD)</span>
             <input id="max-position-usd" name="max_position_size_usd" type="number" min="1" max="10000000" value="1000" required>
           </label>
           <label>
             <span>Leverage Cap</span>
             <input id="leverage-cap" name="leverage_cap" type="number" min="1" max="20" value="2" required>
+          </label>
+          <label>
+            <span>Max Allocation (USD)</span>
+            <input id="max-allocation-usd" name="max_allocation_usd" type="number" min="1" max="10000000" value="1000" required>
+          </label>
+          <label>
+            <span>Per-trade Cap (USD)</span>
+            <input id="per-trade-cap-usd" name="per_trade_notional_cap_usd" type="number" min="1" max="10000000" value="100" required>
+          </label>
+          <label>
+            <span>Max Slippage (bps)</span>
+            <input id="max-slippage-bps" name="max_slippage_bps" type="number" min="1" max="5000" value="50" required>
+          </label>
+          <label>
+            <span>Symbol Allowlist (comma separated)</span>
+            <input id="symbol-allowlist" name="symbol_allowlist" type="text" value="BTC,ETH,SOL" required>
+          </label>
+          <label>
+            <span>Symbol Denylist (comma separated, optional)</span>
+            <input id="symbol-denylist" name="symbol_denylist" type="text" placeholder="e.g. MEME,PEPE">
+          </label>
+          <label>
+            <span>Information Sharing Scope</span>
+            <select id="information-sharing-scope" name="information_sharing_scope" required>
+              <option value="signals_only">signals_only</option>
+              <option value="signals_and_execution">signals_and_execution</option>
+              <option value="full_audit">full_audit</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <label>
+            <span>Kill Switch Behavior</span>
+            <select id="kill-switch-behavior" name="kill_switch_behavior" required>
+              <option value="pause_agent">pause_agent</option>
+              <option value="cancel_open_orders">cancel_open_orders</option>
+              <option value="cancel_and_flatten">cancel_and_flatten</option>
+            </select>
+          </label>
+          <label>
+            <span>Gateway Auth Key (set your own)</span>
+            <input id="gateway-auth-key" name="gateway_auth_key" type="password" minlength="16" maxlength="128" required placeholder="16-128 chars, no spaces">
+          </label>
+          <label>
+            <span>EigenCloud Auth Key (optional)</span>
+            <input id="eigencloud-auth-key" name="eigencloud_auth_key" type="password" placeholder="Optional key passed to provisioner">
+          </label>
+          <label class="checkbox-label">
+            <input id="kill-switch-enabled" name="kill_switch_enabled" type="checkbox" checked>
+            <span>Enable kill switch protections</span>
           </label>
           <label class="checkbox-label">
             <input id="enable-memory" name="enable_memory" type="checkbox" checked>
@@ -111,6 +186,7 @@
       <div class="session-kv" id="session-kv"></div>
       <div class="actions hidden" id="ready-actions">
         <a id="open-instance-link" class="btn-primary" href="#" target="_self" rel="noopener">Open Personal Instance</a>
+        <a id="open-verify-link" class="btn-primary hidden" href="#" target="_blank" rel="noopener">Open Eigen Verify App</a>
       </div>
       <div class="error-text" id="loading-error"></div>
     </section>

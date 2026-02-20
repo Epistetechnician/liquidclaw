@@ -6,7 +6,7 @@
 //! 3) provision per-user enclave through a configurable command
 //! 4) return redirect URL for the dedicated instance
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use rand::{Rng, distributions::Alphanumeric};
 use tokio::process::Command;
 use tokio::sync::RwLock;
+use url::Url;
 use uuid::Uuid;
 
 use crate::channels::web::types::{
@@ -26,8 +27,10 @@ use crate::channels::web::types::{
 pub struct FrontdoorConfig {
     pub require_privy: bool,
     pub privy_app_id: Option<String>,
+    pub privy_client_id: Option<String>,
     pub provision_command: Option<String>,
     pub default_instance_url: Option<String>,
+    pub verify_app_base_url: Option<String>,
     pub session_ttl_secs: u64,
     pub poll_interval_ms: u64,
 }
@@ -71,6 +74,8 @@ struct ProvisioningSession {
     id: Uuid,
     wallet_address: String,
     privy_user_id: Option<String>,
+    privy_identity_token: Option<String>,
+    privy_access_token: Option<String>,
     chain_id: u64,
     message: String,
     version: u64,
@@ -78,6 +83,8 @@ struct ProvisioningSession {
     status: SessionStatus,
     detail: String,
     instance_url: Option<String>,
+    verify_url: Option<String>,
+    eigen_app_id: Option<String>,
     error: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -119,11 +126,14 @@ impl FrontdoorService {
             enabled: true,
             require_privy: self.config.require_privy,
             privy_app_id: self.config.privy_app_id.clone(),
+            privy_client_id: self.config.privy_client_id.clone(),
             poll_interval_ms: self.config.poll_interval_ms,
             mandatory_steps: vec![
                 "connect_wallet".to_string(),
+                "authenticate_with_privy_siwe".to_string(),
                 "sign_authorization_message".to_string(),
-                "configure_runtime_profile".to_string(),
+                "configure_runtime_profile_and_risk".to_string(),
+                "set_gateway_auth_key".to_string(),
                 "accept_risk_and_terms".to_string(),
             ],
         }
@@ -159,6 +169,8 @@ impl FrontdoorService {
             id: session_id,
             wallet_address: wallet.clone(),
             privy_user_id: req.privy_user_id,
+            privy_identity_token: None,
+            privy_access_token: None,
             chain_id,
             message: message.clone(),
             version,
@@ -166,6 +178,8 @@ impl FrontdoorService {
             status: SessionStatus::AwaitingSignature,
             detail: "Waiting for signed authorization.".to_string(),
             instance_url: None,
+            verify_url: None,
+            eigen_app_id: None,
             error: None,
             created_at: now,
             updated_at: now,
@@ -216,6 +230,23 @@ impl FrontdoorService {
                 if !expected.is_empty() && expected != provided {
                     return Err("privy_user_id mismatch".to_string());
                 }
+                if req
+                    .privy_identity_token
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                    && req
+                        .privy_access_token
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                {
+                    return Err(
+                        "privy_identity_token or privy_access_token is required".to_string()
+                    );
+                }
             }
 
             if session.expires_at < Utc::now() {
@@ -231,6 +262,8 @@ impl FrontdoorService {
             }
 
             session.config = Some(req.config.clone());
+            session.privy_identity_token = req.privy_identity_token.clone();
+            session.privy_access_token = req.privy_access_token.clone();
             session.status = SessionStatus::Provisioning;
             session.updated_at = Utc::now();
             session.error = None;
@@ -261,6 +294,8 @@ impl FrontdoorService {
             status: session.status.as_str().to_string(),
             detail: session.detail.clone(),
             instance_url: session.instance_url.clone(),
+            verify_url: session.verify_url.clone(),
+            eigen_app_id: session.eigen_app_id.clone(),
             error: session.error.clone(),
             created_at: session.created_at.to_rfc3339(),
             updated_at: session.updated_at.to_rfc3339(),
@@ -270,7 +305,18 @@ impl FrontdoorService {
     }
 
     async fn run_provision(self: Arc<Self>, session_id: Uuid) {
-        let (wallet, privy_user, chain_id, version, cfg, command, default_url) = {
+        let (
+            wallet,
+            privy_user,
+            privy_identity_token,
+            privy_access_token,
+            chain_id,
+            version,
+            cfg,
+            command,
+            default_url,
+            verify_base_url,
+        ) = {
             let state = self.state.read().await;
             let Some(session) = state.sessions.get(&session_id) else {
                 return;
@@ -281,11 +327,14 @@ impl FrontdoorService {
             (
                 session.wallet_address.clone(),
                 session.privy_user_id.clone(),
+                session.privy_identity_token.clone(),
+                session.privy_access_token.clone(),
                 session.chain_id,
                 session.version,
                 cfg,
                 self.config.provision_command.clone(),
                 self.config.default_instance_url.clone(),
+                self.config.verify_app_base_url.clone(),
             )
         };
 
@@ -295,13 +344,26 @@ impl FrontdoorService {
                 session_id,
                 &wallet,
                 privy_user.as_deref(),
+                privy_identity_token.as_deref(),
+                privy_access_token.as_deref(),
                 chain_id,
                 version,
                 &cfg,
+                verify_base_url.as_deref(),
             )
             .await
         } else if let Some(url) = default_url {
-            Ok(url)
+            Ok(ProvisioningResult {
+                instance_url: url.clone(),
+                verify_url: if url.starts_with("https://verify-sepolia.eigencloud.xyz/")
+                    || url.starts_with("https://verify.eigencloud.xyz/")
+                {
+                    Some(url)
+                } else {
+                    None
+                },
+                eigen_app_id: None,
+            })
         } else {
             Err(
                 "No provisioning backend configured (set GATEWAY_FRONTDOOR_PROVISION_COMMAND or GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL)"
@@ -317,16 +379,18 @@ impl FrontdoorService {
             };
 
             match result {
-                Ok(url) => {
+                Ok(provisioned) => {
                     session.status = SessionStatus::Ready;
-                    session.instance_url = Some(url.clone());
+                    session.instance_url = Some(provisioned.instance_url.clone());
+                    session.verify_url = provisioned.verify_url.clone();
+                    session.eigen_app_id = provisioned.eigen_app_id.clone();
                     session.error = None;
                     session.detail = "Enclave is live. Redirect ready.".to_string();
                     session.updated_at = Utc::now();
 
                     wallet_record = Some(WalletSessionRecord {
                         version: session.version,
-                        last_instance_url: url,
+                        last_instance_url: provisioned.instance_url,
                         last_profile_name: cfg.profile_name.clone(),
                         updated_at: Utc::now().to_rfc3339(),
                     });
@@ -352,30 +416,93 @@ impl FrontdoorService {
     }
 }
 
-fn execute_instance_url_from_output(stdout: &str) -> Option<String> {
+#[derive(Debug, Clone)]
+struct ProvisioningResult {
+    instance_url: String,
+    verify_url: Option<String>,
+    eigen_app_id: Option<String>,
+}
+
+fn execute_provision_output(stdout: &str, verify_base_url: Option<&str>) -> Option<ProvisioningResult> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && let Some(url) = v
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let mut instance_url = v
             .get("instance_url")
             .or_else(|| v.get("url"))
             .or_else(|| v.get("gateway_url"))
             .and_then(|x| x.as_str())
-    {
-        return Some(url.to_string());
+            .map(|v| v.to_string());
+        let mut verify_url = v
+            .get("verify_url")
+            .or_else(|| v.get("eigen_verify_url"))
+            .or_else(|| v.get("eigen_app_url"))
+            .and_then(|x| x.as_str())
+            .map(|v| v.to_string());
+        let eigen_app_id = v
+            .get("eigen_app_id")
+            .or_else(|| v.get("app_id"))
+            .and_then(|x| x.as_str())
+            .map(|v| v.to_string());
+        if verify_url.is_none() {
+            if let Some(app_id) = eigen_app_id.as_deref() {
+                verify_url = build_verify_app_url(verify_base_url, app_id);
+            } else if let Some(instance) = instance_url.as_deref() && looks_like_verify_url(instance)
+            {
+                verify_url = Some(instance.to_string());
+            }
+        }
+        if instance_url.is_none() {
+            instance_url = verify_url.clone();
+        }
+        if let Some(instance_url) = instance_url {
+            return Some(ProvisioningResult {
+                instance_url,
+                verify_url,
+                eigen_app_id,
+            });
+        }
     }
 
     for line in trimmed.lines().rev() {
         let candidate = line.trim();
         if candidate.starts_with("http://") || candidate.starts_with("https://") {
-            return Some(candidate.to_string());
+            let verify_url = if looks_like_verify_url(candidate) {
+                Some(candidate.to_string())
+            } else {
+                None
+            };
+            return Some(ProvisioningResult {
+                instance_url: candidate.to_string(),
+                verify_url,
+                eigen_app_id: None,
+            });
         }
     }
 
     None
+}
+
+fn build_verify_app_url(base: Option<&str>, app_id: &str) -> Option<String> {
+    let app_id = app_id.trim();
+    if app_id.is_empty() {
+        return None;
+    }
+    let base = base.unwrap_or("https://verify-sepolia.eigencloud.xyz/app");
+    Some(format!("{}/{}", base.trim_end_matches('/'), app_id))
+}
+
+fn looks_like_verify_url(candidate: &str) -> bool {
+    if let Ok(url) = Url::parse(candidate)
+        && let Some(host) = url.host_str()
+    {
+        let host = host.to_ascii_lowercase();
+        return host == "verify-sepolia.eigencloud.xyz" || host == "verify.eigencloud.xyz";
+    }
+    false
 }
 
 async fn execute_provision_command(
@@ -383,23 +510,36 @@ async fn execute_provision_command(
     session_id: Uuid,
     wallet: &str,
     privy_user_id: Option<&str>,
+    privy_identity_token: Option<&str>,
+    privy_access_token: Option<&str>,
     chain_id: u64,
     version: u64,
     config: &FrontdoorUserConfig,
-) -> Result<String, String> {
+    verify_base_url: Option<&str>,
+) -> Result<ProvisioningResult, String> {
     let config_json =
         serde_json::to_string(config).map_err(|e| format!("config serialization failed: {e}"))?;
     let config_b64 =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(config_json.as_bytes());
+    let eigencloud_auth_key = config.eigencloud_auth_key.clone().unwrap_or_default();
+    let verify_app_base_url = verify_base_url.unwrap_or("").to_string();
 
     let mut cmd = template.to_string();
     let replacements = [
         ("{session_id}", session_id.to_string()),
         ("{wallet_address}", wallet.to_string()),
         ("{privy_user_id}", privy_user_id.unwrap_or("").to_string()),
+        (
+            "{privy_identity_token}",
+            privy_identity_token.unwrap_or("").to_string(),
+        ),
+        ("{privy_access_token}", privy_access_token.unwrap_or("").to_string()),
         ("{chain_id}", chain_id.to_string()),
         ("{version}", version.to_string()),
         ("{profile_name}", config.profile_name.clone()),
+        ("{gateway_auth_key}", config.gateway_auth_key.clone()),
+        ("{eigencloud_auth_key}", eigencloud_auth_key),
+        ("{verify_app_base_url}", verify_app_base_url),
         ("{config_json}", config_json.clone()),
         ("{config_b64}", config_b64),
     ];
@@ -424,13 +564,13 @@ async fn execute_provision_command(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let Some(url) = execute_instance_url_from_output(&stdout) else {
+    let Some(result) = execute_provision_output(&stdout, verify_base_url) else {
         return Err(
             "provision command succeeded but did not return an instance url in stdout".to_string(),
         );
     };
 
-    Ok(url)
+    Ok(result)
 }
 
 fn load_wallet_store(path: &PathBuf) -> Result<WalletSessionStore, String> {
@@ -529,6 +669,27 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
             "paper_live_policy must be paper_only, paper_first, or live_allowed".to_string(),
         );
     }
+    if network == "mainnet" && policy == "live_allowed" && config.max_position_size_usd > 1_000_000 {
+        return Err(
+            "mainnet live_allowed sessions require max_position_size_usd <= 1000000".to_string(),
+        );
+    }
+
+    if let Some(api) = config.hyperliquid_api_base_url.as_deref() {
+        validate_optional_url(api, &["http", "https"], "hyperliquid_api_base_url")?;
+    }
+    if let Some(ws) = config.hyperliquid_ws_url.as_deref() {
+        validate_optional_url(ws, &["ws", "wss"], "hyperliquid_ws_url")?;
+    }
+    if config.request_timeout_ms < 1_000 || config.request_timeout_ms > 120_000 {
+        return Err("request_timeout_ms must be between 1000 and 120000".to_string());
+    }
+    if config.max_retries > 10 {
+        return Err("max_retries must be between 0 and 10".to_string());
+    }
+    if config.retry_backoff_ms > 30_000 {
+        return Err("retry_backoff_ms must be <= 30000".to_string());
+    }
 
     if config.max_position_size_usd == 0 {
         return Err("max_position_size_usd must be > 0".to_string());
@@ -536,10 +697,109 @@ fn validate_user_config(config: &FrontdoorUserConfig) -> Result<(), String> {
     if config.leverage_cap == 0 || config.leverage_cap > 20 {
         return Err("leverage_cap must be between 1 and 20".to_string());
     }
+
+    if config.max_allocation_usd == 0 {
+        return Err("max_allocation_usd must be > 0".to_string());
+    }
+    if config.per_trade_notional_cap_usd == 0 {
+        return Err("per_trade_notional_cap_usd must be > 0".to_string());
+    }
+    if config.per_trade_notional_cap_usd > config.max_allocation_usd {
+        return Err("per_trade_notional_cap_usd must be <= max_allocation_usd".to_string());
+    }
+    if config.max_slippage_bps == 0 || config.max_slippage_bps > 5_000 {
+        return Err("max_slippage_bps must be between 1 and 5000".to_string());
+    }
+
+    let allowlist = normalize_symbols(&config.symbol_allowlist, "symbol_allowlist", true)?;
+    let denylist = normalize_symbols(&config.symbol_denylist, "symbol_denylist", false)?;
+    if !allowlist.is_disjoint(&denylist) {
+        return Err("symbol_allowlist and symbol_denylist must not overlap".to_string());
+    }
+
+    let information_sharing_scope = config.information_sharing_scope.trim().to_ascii_lowercase();
+    if information_sharing_scope != "none"
+        && information_sharing_scope != "signals_only"
+        && information_sharing_scope != "signals_and_execution"
+        && information_sharing_scope != "full_audit"
+    {
+        return Err("information_sharing_scope must be none, signals_only, signals_and_execution, or full_audit".to_string());
+    }
+
+    let kill_switch_behavior = config.kill_switch_behavior.trim().to_ascii_lowercase();
+    if kill_switch_behavior != "pause_agent"
+        && kill_switch_behavior != "cancel_open_orders"
+        && kill_switch_behavior != "cancel_and_flatten"
+    {
+        return Err(
+            "kill_switch_behavior must be pause_agent, cancel_open_orders, or cancel_and_flatten"
+                .to_string(),
+        );
+    }
+
+    let gateway_auth_key = config.gateway_auth_key.trim();
+    if gateway_auth_key.len() < 16 || gateway_auth_key.len() > 128 {
+        return Err("gateway_auth_key must be between 16 and 128 chars".to_string());
+    }
+    if !gateway_auth_key.is_ascii() || gateway_auth_key.chars().any(char::is_whitespace) {
+        return Err("gateway_auth_key must be printable ASCII with no whitespace".to_string());
+    }
+    if let Some(token) = config.eigencloud_auth_key.as_deref()
+        && !token.trim().is_empty()
+        && token.trim().len() < 8
+    {
+        return Err("eigencloud_auth_key, when set, must be at least 8 chars".to_string());
+    }
+
     if !config.accept_terms {
         return Err("accept_terms must be true".to_string());
     }
     Ok(())
+}
+
+fn validate_optional_url(value: &str, schemes: &[&str], field: &str) -> Result<(), String> {
+    let parsed = Url::parse(value).map_err(|e| format!("{field} is not a valid URL: {e}"))?;
+    if !schemes.contains(&parsed.scheme()) {
+        return Err(format!(
+            "{field} must use {} scheme",
+            if schemes.len() == 1 {
+                schemes[0].to_string()
+            } else {
+                schemes.join(" or ")
+            }
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("{field} must include a hostname"));
+    }
+    Ok(())
+}
+
+fn normalize_symbols(
+    symbols: &[String],
+    field: &str,
+    required_non_empty: bool,
+) -> Result<HashSet<String>, String> {
+    let mut normalized = HashSet::new();
+    for symbol in symbols {
+        let s = symbol.trim().to_ascii_uppercase();
+        if s.is_empty() {
+            continue;
+        }
+        if s.len() > 24 {
+            return Err(format!("{field} symbol '{s}' is too long"));
+        }
+        if !s.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "{field} symbol '{s}' must be alphanumeric (example: BTC, ETH)"
+            ));
+        }
+        normalized.insert(s);
+    }
+    if required_non_empty && normalized.is_empty() {
+        return Err(format!("{field} must include at least one symbol"));
+    }
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -565,16 +825,20 @@ mod tests {
     }
 
     #[test]
-    fn extract_instance_url_from_command_output() {
-        let json = r#"{"instance_url":"https://verify-sepolia.eigencloud.xyz/app/0xabc"}"#;
+    fn extract_provision_result_from_command_output() {
+        let json = r#"{"instance_url":"https://session.example/gateway?token=abc","app_id":"0xabc"}"#;
+        let result = execute_provision_output(json, Some("https://verify-sepolia.eigencloud.xyz/app"))
+            .expect("json output");
+        assert_eq!(result.instance_url, "https://session.example/gateway?token=abc");
         assert_eq!(
-            execute_instance_url_from_output(json).as_deref(),
+            result.verify_url.as_deref(),
             Some("https://verify-sepolia.eigencloud.xyz/app/0xabc")
         );
+        assert_eq!(result.eigen_app_id.as_deref(), Some("0xabc"));
+
         let plain = "line1\nhttps://foo.example/path\n";
-        assert_eq!(
-            execute_instance_url_from_output(plain).as_deref(),
-            Some("https://foo.example/path")
-        );
+        let result = execute_provision_output(plain, None).expect("plain url");
+        assert_eq!(result.instance_url, "https://foo.example/path");
+        assert!(result.verify_url.is_none());
     }
 }

@@ -409,6 +409,7 @@ async fn frontdoor_bootstrap_handler(
             enabled: false,
             require_privy: false,
             privy_app_id: None,
+            privy_client_id: None,
             poll_interval_ms: 1500,
             mandatory_steps: Vec::new(),
         })

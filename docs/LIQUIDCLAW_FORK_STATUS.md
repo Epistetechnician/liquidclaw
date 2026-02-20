@@ -37,6 +37,13 @@ This commit is a parity fork baseline. It preserves upstream behavior and setup 
   - Attestation and verifiability readiness checklist
   - Strategy/backtesting and Supermemory-oriented quick action staging
 
+## npm SDK packaging updates (2026-02-20)
+
+- Added npm SDK package at `sdk/` for `npm install liquidclaw` and `npx liquidclaw`.
+- Added `liquidclaw init` command path to run EigenCloud bootstrap and onboarding wizard in one flow.
+- Added `liquidclaw bootstrap-eigencloud` command to generate/update `.env.ecloud` with validated verification and gateway defaults.
+- Added native binary resolution strategy for npm users (cached binary, PATH, release download, cargo fallback).
+
 ## Ongoing implementation PRD
 
 Active execution planning and scope control now live in:

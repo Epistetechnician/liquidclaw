@@ -1,0 +1,43 @@
+{
+  "name": "liquidclaw",
+  "version": "0.5.0",
+  "description": "LiquidClaw SDK and CLI launcher with local EigenCloud onboarding",
+  "type": "module",
+  "bin": {
+    "liquidclaw": "./bin/liquidclaw.mjs"
+  },
+  "exports": {
+    ".": "./lib/index.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "scripts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "postinstall": "node ./scripts/postinstall.mjs",
+    "lint": "node ./scripts/lint.mjs",
+    "test": "node --test",
+    "start": "node ./bin/liquidclaw.mjs"
+  },
+  "keywords": [
+    "liquidclaw",
+    "hyperliquid",
+    "eigencloud",
+    "agent",
+    "cli"
+  ],
+  "author": "NEAR AI <support@near.ai>",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/halo-labs-xyz/liquidclaw"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1"
+  }
+}

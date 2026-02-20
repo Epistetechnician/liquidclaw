@@ -694,6 +694,8 @@ pub struct FrontdoorBootstrapResponse {
     pub require_privy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub privy_app_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privy_client_id: Option<String>,
     pub poll_interval_ms: u64,
     pub mandatory_steps: Vec<String>,
 }
@@ -721,10 +723,30 @@ pub struct FrontdoorUserConfig {
     pub profile_name: String,
     pub hyperliquid_network: String,
     pub paper_live_policy: String,
+    #[serde(default)]
+    pub hyperliquid_api_base_url: Option<String>,
+    #[serde(default)]
+    pub hyperliquid_ws_url: Option<String>,
+    pub request_timeout_ms: u64,
+    pub max_retries: u32,
+    pub retry_backoff_ms: u64,
     pub max_position_size_usd: u64,
     pub leverage_cap: u32,
+    pub max_allocation_usd: u64,
+    pub per_trade_notional_cap_usd: u64,
+    pub max_slippage_bps: u32,
+    #[serde(default)]
+    pub symbol_allowlist: Vec<String>,
+    #[serde(default)]
+    pub symbol_denylist: Vec<String>,
+    pub information_sharing_scope: String,
+    pub kill_switch_enabled: bool,
+    pub kill_switch_behavior: String,
     #[serde(default)]
     pub enable_memory: bool,
+    pub gateway_auth_key: String,
+    #[serde(default)]
+    pub eigencloud_auth_key: Option<String>,
     pub accept_terms: bool,
 }
 
@@ -734,6 +756,10 @@ pub struct FrontdoorVerifyRequest {
     pub wallet_address: String,
     #[serde(default)]
     pub privy_user_id: Option<String>,
+    #[serde(default)]
+    pub privy_identity_token: Option<String>,
+    #[serde(default)]
+    pub privy_access_token: Option<String>,
     pub message: String,
     pub signature: String,
     pub config: FrontdoorUserConfig,
@@ -757,6 +783,10 @@ pub struct FrontdoorSessionResponse {
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eigen_app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub created_at: String,

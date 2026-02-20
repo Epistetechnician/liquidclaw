@@ -92,8 +92,10 @@ impl GatewayChannel {
                 frontdoor::FrontdoorService::new(frontdoor::FrontdoorConfig {
                     require_privy: fd.require_privy,
                     privy_app_id: fd.privy_app_id,
+                    privy_client_id: fd.privy_client_id,
                     provision_command: fd.provision_command,
                     default_instance_url: fd.default_instance_url,
+                    verify_app_base_url: fd.verify_app_base_url,
                     session_ttl_secs: fd.session_ttl_secs,
                     poll_interval_ms: fd.poll_interval_ms,
                 })
