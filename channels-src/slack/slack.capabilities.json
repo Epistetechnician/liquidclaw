@@ -2,6 +2,10 @@
   "type": "channel",
   "name": "slack",
   "description": "Slack Events API channel for receiving and responding to Slack messages",
+  "host_compatibility": {
+    "wit_world": "sandboxed-channel",
+    "host_abi_version": 1
+  },
   "capabilities": {
     "http": {
       "allowlist": [

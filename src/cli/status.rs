@@ -146,7 +146,28 @@ pub async fn run_status_command() -> anyhow::Result<()> {
         Ok(servers) => {
             let enabled = servers.servers.iter().filter(|s| s.enabled).count();
             let total = servers.servers.len();
-            println!("{} enabled / {} configured", enabled, total);
+            if enabled == 0 {
+                println!("{} enabled / {} configured", enabled, total);
+            } else {
+                let health = crate::tools::mcp::health::probe_enabled_servers(
+                    servers.enabled_servers().cloned(),
+                    std::time::Duration::from_secs(3),
+                )
+                .await;
+                let healthy = health.iter().filter(|entry| entry.is_healthy()).count();
+                println!(
+                    "{} healthy / {} enabled / {} configured",
+                    healthy, enabled, total
+                );
+                for entry in health {
+                    println!(
+                        "               - {}: {} ({})",
+                        entry.name,
+                        entry.state.as_str(),
+                        entry.detail
+                    );
+                }
+            }
         }
         Err(_) => println!("none configured"),
     }

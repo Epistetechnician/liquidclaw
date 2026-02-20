@@ -66,6 +66,10 @@ pub struct ChannelCapabilitiesFile {
     #[serde(default)]
     pub setup: SetupSchema,
 
+    /// Host compatibility handshake metadata.
+    #[serde(default)]
+    pub host_compatibility: Option<HostCompatibilitySchema>,
+
     /// Capabilities (tool + channel specific).
     #[serde(default)]
     pub capabilities: ChannelCapabilitiesSchema,
@@ -77,6 +81,15 @@ pub struct ChannelCapabilitiesFile {
 
 fn default_type() -> String {
     "channel".to_string()
+}
+
+/// Channel-host compatibility metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostCompatibilitySchema {
+    /// Expected WIT world name.
+    pub wit_world: String,
+    /// Expected host ABI version.
+    pub host_abi_version: u32,
 }
 
 impl ChannelCapabilitiesFile {

@@ -91,6 +91,10 @@ Run from the repository root:
 cd liquidclaw
 ```
 
+Guardrail:
+- Running `cargo run` from the parent workspace root (`agentest/`) is unsupported.
+- Use the canonical command path below from `liquidclaw/`.
+
 ### 1) Developer bootstrap
 
 ```bash
@@ -107,13 +111,19 @@ This prepares:
 ### 2) Run onboarding
 
 ```bash
-cargo run -- onboard
+~/.cargo/bin/cargo +1.92.0 run -- onboard
 ```
 
 ### 3) Start LiquidClaw
 
 ```bash
-cargo run
+~/.cargo/bin/cargo +1.92.0 run
+```
+
+### 4) Startup preflight
+
+```bash
+~/.cargo/bin/cargo +1.92.0 run -- doctor startup
 ```
 
 Default behavior:

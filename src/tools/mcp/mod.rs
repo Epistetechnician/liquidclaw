@@ -29,11 +29,13 @@
 pub mod auth;
 mod client;
 pub mod config;
+pub mod health;
 mod protocol;
 pub mod session;
 
 pub use auth::{is_authenticated, refresh_access_token};
 pub use client::McpClient;
 pub use config::{McpServerConfig, McpServersFile, OAuthConfig};
+pub use health::{McpHealthState, McpServerHealth, probe_enabled_servers, probe_server};
 pub use protocol::{InitializeResult, McpRequest, McpResponse, McpTool};
 pub use session::McpSessionManager;

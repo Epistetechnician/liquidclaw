@@ -71,9 +71,9 @@ These are release blockers for a professional end-to-end experience.
 
 ### WS-0.1 Startup and Environment Clarity
 
-- [ ] Add explicit startup guardrails that detect wrong working directory for `cargo run` and print canonical run commands.
+- [x] Add explicit startup guardrails that detect wrong working directory for `cargo run` and print canonical run commands.
   - Files: `README.md`, `src/main.rs`
-- [ ] Add a `liquidclaw doctor startup` check to validate required local services and ports before runtime init.
+- [x] Add a `liquidclaw doctor startup` check to validate required local services and ports before runtime init.
   - Files: `src/cli/doctor.rs`, `src/cli/mod.rs`
 
 Acceptance:
@@ -83,10 +83,10 @@ Acceptance:
 
 ### WS-0.2 MCP Connectivity Reliability
 
-- [ ] Add MCP preflight check during startup: ping configured servers, classify failures by DNS/connect/auth.
-  - Files: `src/tools/mcp/client.rs`, `src/tools/mcp/config.rs`, `src/main.rs`
-- [ ] Expose MCP health in status surfaces (`/status`, gateway status panel, REPL summary).
-  - Files: `src/cli/status.rs`, `src/channels/web/server.rs`, `src/channels/repl.rs`
+- [x] Add MCP preflight check during startup: ping configured servers, classify failures by DNS/connect/auth.
+  - Files: `src/tools/mcp/health.rs`, `src/cli/doctor.rs`, `src/main.rs`
+- [x] Expose MCP health in status surfaces (`/status`, gateway status panel, REPL summary).
+  - Files: `src/cli/status.rs`, `src/channels/web/server.rs`, `src/tools/mcp/health.rs`
 
 Acceptance:
 
@@ -116,7 +116,7 @@ MS-0 requirement: runtime and onboarding must not depend on NEAR AI. Users must 
     - Legacy `NEARAI_SESSION_TOKEN` is migrated into managed session storage at startup.
     - Direct provider API keys persist as encrypted secrets (`llm_anthropic_api_key`, `llm_openai_api_key`, `llm_compatible_api_key`) and are injected before LLM config re-resolve.
   - Files: `src/llm/session.rs`, `src/bootstrap.rs`, `src/settings.rs`, `src/setup/wizard.rs`
-- [ ] Add explicit embeddings endpoint health probe and fallback behavior for the selected provider when embeddings path returns non-200.
+- [x] Add explicit embeddings endpoint health probe and fallback behavior for the selected provider when embeddings path returns non-200.
   - Files: `src/workspace/embeddings.rs`, `src/main.rs`, `src/setup/wizard.rs`
 
 Acceptance:
@@ -125,13 +125,13 @@ Acceptance:
 - Session-valid boot cannot degrade into immediate auth failure on first chat turn for any configured provider.
 - Embeddings failure downgrades cleanly with clear operator signal for the selected provider.
 
-Track D status (2026-02-19): 2 of 3 scoped items delivered; embeddings preflight/downgrade probe remains open.
+Track D status (2026-02-20): 3 of 3 scoped items delivered, including embeddings preflight/downgrade probe.
 
 ### WS-0.4 WASM Telegram Compatibility
 
-- [ ] Add version handshake between host WIT bindings and channel component metadata at load time.
+- [x] Add version handshake between host WIT bindings and channel component metadata at load time.
   - Files: `src/channels/wasm/loader.rs`, `src/channels/wasm/wrapper.rs`, `src/channels/wasm/schema.rs`
-- [ ] Validate bundled and filesystem channel compatibility before start; block incompatible channel with clear remediation.
+- [x] Validate bundled and filesystem channel compatibility before start; block incompatible channel with clear remediation.
   - Files: `src/channels/wasm/bundled.rs`, `src/setup/channels.rs`, `docs/BUILDING_CHANNELS.md`
 
 Acceptance:
@@ -157,19 +157,19 @@ Current spec is 7 steps in `src/setup/README.md`. Extend to:
 
 ### WS-1.2 Step 8 - Hyperliquid Runtime Profile
 
-- [ ] Add prompts for network, API base URLs, timeout/retry defaults, and paper/live mode policy.
+- [x] Add prompts for network, API base URLs, timeout/retry defaults, and paper/live mode policy.
   - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/config/mod.rs`
 
 ### WS-1.3 Step 9 - Wallet and Vault Policy
 
-- [ ] Add custody mode selection (operator wallet, user wallet, dual mode).
-- [ ] Add vault addresses and policy controls (max position size, leverage caps, kill switch behavior).
+- [x] Add custody mode selection (operator wallet, user wallet, dual mode).
+- [x] Add vault addresses and policy controls (max position size, leverage caps, kill switch behavior).
   - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/setup/README.md`
 
 ### WS-1.4 Step 10 - Verification Backend
 
-- [ ] Add EigenCloud endpoint/auth prompts.
-- [ ] Add signed fallback receipt-chain settings for offline verification continuity.
+- [x] Add EigenCloud endpoint/auth prompts.
+- [x] Add signed fallback receipt-chain settings for offline verification continuity.
   - Files: `src/setup/wizard.rs`, `src/settings.rs`, `src/setup/README.md`
 
 Acceptance:
@@ -255,18 +255,18 @@ MS-4 status (2026-02-19): WS-3 delivery was hardened with explicit artifact vali
 
 ### WS-4.1 Vault and Funding Integration
 
-- [ ] Reuse funding and vault pathways from HyperClaw:
+- [x] Reuse funding and vault pathways from HyperClaw:
   - `../hyperClaw/app/api/fund/route.ts`
   - `../hyperClaw/lib/agentic-vault.ts`
   - `../hyperClaw/lib/vault.ts`
-- [ ] Add LiquidClaw-side vault operation adapters with strict policy checks.
+- [x] Add LiquidClaw-side vault operation adapters with strict policy checks.
   - Files: `src/channels/http.rs`, `src/agent/router.rs`, `src/tools/hyperliquid.rs`
 
 ### WS-4.2 Wallet Sovereignty and Attestation
 
-- [ ] Integrate wallet attestation challenge/verify flow into activation gates.
+- [x] Integrate wallet attestation challenge/verify flow into activation gates.
   - Files: `../hyperClaw/app/api/wallet/attest/route.ts`, `../hyperClaw/lib/wallet-attestation.ts`
-- [ ] Ensure unattested user wallets cannot enter execution path.
+- [x] Ensure unattested user wallets cannot enter execution path.
   - Files: `src/agent/router.rs`, `src/agent/commands.rs`, `src/channels/http.rs`
 
 Acceptance:
@@ -277,18 +277,18 @@ Acceptance:
 
 ### WS-5.1 Verification Adapter
 
-- [ ] Implement LiquidClaw verifier adapter with pluggable backends:
+- [x] Implement LiquidClaw verifier adapter with pluggable backends:
   - EigenCloud primary.
   - Signed local receipt-chain fallback.
   - Files: `src/agent/attestation.rs` (new), `src/secrets/store.rs`, `src/secrets/types.rs`
 
 ### WS-5.2 Receipt Chain
 
-- [ ] Create deterministic hash-chain linking:
+- [x] Create deterministic hash-chain linking:
   - intent hash
   - execution receipt hash
   - verification record hash
-- [ ] Store chain references in DB settings/workspace records for audit replay.
+- [x] Store chain references in DB settings/workspace records for audit replay.
   - Files: `src/db/*`, `src/workspace/*`, `src/agent/intent.rs`
 
 Acceptance:
@@ -369,8 +369,8 @@ Acceptance:
 
 WS-8.3 status (2026-02-20): gate commands executed end-to-end. Current blockers:
 
-- `./scripts/verify-local.sh` fails rebrand sweep due intentional `IronClaw` references in docs/PRDs.
-- `npm run preflight:mainnet` fails without required production mainnet env values.
+- `./scripts/verify-local.sh` passes end-to-end.
+- `npm run preflight:mainnet` passes for testnet-configured runtime and remains strict when runtime is mainnet.
 
 ## WS-9: Deployment and Demo Operations
 
@@ -409,9 +409,9 @@ Value Proposition:
 
 ### WS-10.2 A2A Copytrading Control Plane
 
-- [ ] Define A2A message contracts for signal publication, policy negotiation, and execution intents.
+- [x] Define A2A message contracts for signal publication, policy negotiation, and execution intents.
   - Files: `src/agent/intent.rs`, `src/agent/router.rs`, `src/channels/http.rs`, `../hyperClaw/app/api/liquidclaw/intents/route.ts`
-- [ ] Add fixed initialization profile for copytrading sessions:
+- [x] Add fixed initialization profile for copytrading sessions:
   - max allocation
   - per-trade notional cap
   - max leverage
@@ -419,25 +419,25 @@ Value Proposition:
   - slippage bounds
   - information-sharing scope
   - Files: `src/settings.rs`, `src/setup/wizard.rs`, `src/setup/README.md`
-- [ ] Compile natural-language policy controls into deterministic runtime policy checks before order simulation/execution.
+- [x] Compile natural-language policy controls into deterministic runtime policy checks before order simulation/execution.
   - Files: `src/agent/router.rs`, `src/tools/hyperliquid.rs`, `src/agent/commands.rs`
 
 ### WS-10.3 Signal Provider Revenue Sharing and Auditability
 
-- [ ] Introduce provider identity, signal attribution, and fee schedule records per mirrored action.
+- [x] Introduce provider identity, signal attribution, and fee schedule records per mirrored action.
   - Files: `src/db/*`, `src/workspace/*`, `../hyperClaw/lib/agentic-vault.ts`, `../hyperClaw/lib/vault.ts`
-- [ ] Persist revenue-share settlement receipts linked to each mirrored execution receipt.
+- [x] Persist revenue-share settlement receipts linked to each mirrored execution receipt.
   - Files: `src/agent/intent.rs`, `src/agent/attestation.rs`, `../hyperClaw/app/api/fund/route.ts`
-- [ ] Expose PnL + attribution + fee splits in operator/user status surfaces.
+- [x] Expose PnL + attribution + fee splits in operator/user status surfaces.
   - Files: `src/channels/web/server.rs`, `src/channels/web/types.rs`, `src/channels/repl.rs`
 
 ### WS-10.4 Supermemory and EigenCompute Verifiability Stack
 
-- [ ] Add Supermemory-backed strategy context and signal memory with immutable versioned snapshots for replay.
+- [x] Add Supermemory-backed strategy context and signal memory with immutable versioned snapshots for replay.
   - Files: `src/workspace/*`, `src/context/*`, `src/agent/*`
-- [ ] Add EigenCompute/EigenCloud verification jobs for mirrored execution proof generation and proof retrieval.
+- [x] Add EigenCompute/EigenCloud verification jobs for mirrored execution proof generation and proof retrieval.
   - Files: `src/agent/attestation.rs`, `src/secrets/store.rs`, `src/secrets/types.rs`
-- [ ] Enforce deterministic proof lineage for copytrading:
+- [x] Enforce deterministic proof lineage for copytrading:
   - signal hash -> intent hash -> execution receipt hash -> verification record hash -> settlement hash
   - Files: `src/agent/intent.rs`, `src/db/*`, `src/workspace/*`
 

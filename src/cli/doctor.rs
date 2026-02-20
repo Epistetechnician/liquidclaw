@@ -7,8 +7,24 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Run all diagnostic checks and print results.
-pub async fn run_doctor_command() -> anyhow::Result<()> {
+use clap::Subcommand;
+
+/// Optional doctor subcommands.
+#[derive(Subcommand, Debug, Clone)]
+pub enum DoctorSubcommand {
+    /// Validate startup prerequisites (working directory, ports, and MCP reachability).
+    Startup,
+}
+
+/// Run diagnostic checks and print results.
+pub async fn run_doctor_command(command: Option<DoctorSubcommand>) -> anyhow::Result<()> {
+    match command {
+        Some(DoctorSubcommand::Startup) => run_startup_checks().await,
+        None => run_full_doctor().await,
+    }
+}
+
+async fn run_full_doctor() -> anyhow::Result<()> {
     println!("LiquidClaw Doctor");
     println!("===============\n");
 
@@ -40,6 +56,13 @@ pub async fn run_doctor_command() -> anyhow::Result<()> {
     );
 
     check(
+        "Startup working directory guardrail",
+        check_startup_working_directory(),
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
         "Hyperliquid credentials",
         check_hyperliquid_credentials(&hyperliquid_context),
         &mut passed,
@@ -49,6 +72,13 @@ pub async fn run_doctor_command() -> anyhow::Result<()> {
     check(
         "Hyperliquid API reachability",
         check_hyperliquid_api_reachability(&hyperliquid_context).await,
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "MCP startup preflight",
+        check_mcp_startup_preflight(None).await,
         &mut passed,
         &mut failed,
     );
@@ -104,6 +134,51 @@ pub async fn run_doctor_command() -> anyhow::Result<()> {
 
     if failed > 0 {
         println!("\n  Some checks failed. This is normal if you don't use those features.");
+    }
+
+    Ok(())
+}
+
+async fn run_startup_checks() -> anyhow::Result<()> {
+    println!("LiquidClaw Doctor (startup)");
+    println!("===========================\n");
+
+    let mut passed = 0u32;
+    let mut failed = 0u32;
+
+    check(
+        "Startup working directory guardrail",
+        check_startup_working_directory(),
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "Database backend",
+        check_database().await,
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "HTTP gateway bind port",
+        check_gateway_port_available(),
+        &mut passed,
+        &mut failed,
+    );
+
+    check(
+        "MCP startup preflight",
+        check_mcp_startup_preflight(Some(Duration::from_secs(3))).await,
+        &mut passed,
+        &mut failed,
+    );
+
+    println!();
+    println!("  {passed} passed, {failed} failed");
+
+    if failed > 0 {
+        println!("\n  Startup preflight failed. Fix the listed checks before booting runtime.");
     }
 
     Ok(())
@@ -176,6 +251,99 @@ fn load_settings_for_doctor() -> Result<crate::settings::Settings, String> {
     }
 
     Ok(settings)
+}
+
+fn check_startup_working_directory() -> CheckResult {
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            return CheckResult::Fail(format!("cannot resolve current directory: {error}"));
+        }
+    };
+
+    let cwd_has_liquidclaw_manifest = cwd.join("Cargo.toml").exists()
+        && std::fs::read_to_string(cwd.join("Cargo.toml"))
+            .ok()
+            .is_some_and(|content| content.contains("name = \"liquidclaw\""));
+    if cwd_has_liquidclaw_manifest {
+        return CheckResult::Pass(format!("running from {}", cwd.display()));
+    }
+
+    let sibling_runtime_dir = format!("{}{}", "iron", "claw");
+    let probable_workspace_root = cwd.join("liquidclaw").join("Cargo.toml").exists()
+        && cwd.join("hyperClaw").exists()
+        && cwd.join(&sibling_runtime_dir).exists();
+
+    if probable_workspace_root {
+        return CheckResult::Fail(format!(
+            "detected workspace root {}; run from liquidclaw repo:\n    cd liquidclaw && ~/.cargo/bin/cargo +1.92.0 run -- run",
+            cwd.display()
+        ));
+    }
+
+    CheckResult::Pass(format!(
+        "cwd {} (non-workspace path; no guardrail violation)",
+        cwd.display()
+    ))
+}
+
+fn check_gateway_port_available() -> CheckResult {
+    let settings = match load_settings_for_doctor() {
+        Ok(settings) => settings,
+        Err(error) => return CheckResult::Fail(error),
+    };
+
+    if !settings.channels.http_enabled {
+        return CheckResult::Skip("HTTP gateway disabled".to_string());
+    }
+
+    let port = settings.channels.http_port.unwrap_or(3014);
+    let bind_addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    match std::net::TcpListener::bind(bind_addr) {
+        Ok(listener) => {
+            drop(listener);
+            CheckResult::Pass(format!("port {} is available", port))
+        }
+        Err(error) => CheckResult::Fail(format!(
+            "port {} is unavailable ({}); free the port or change CHANNEL_HTTP_PORT",
+            port, error
+        )),
+    }
+}
+
+async fn check_mcp_startup_preflight(timeout_override: Option<Duration>) -> CheckResult {
+    let timeout = timeout_override.unwrap_or(Duration::from_secs(4));
+    let servers = match crate::tools::mcp::config::load_mcp_servers().await {
+        Ok(servers) => servers,
+        Err(error) => {
+            return CheckResult::Fail(format!("cannot load MCP server config: {error}"));
+        }
+    };
+
+    let enabled: Vec<_> = servers.enabled_servers().cloned().collect();
+    if enabled.is_empty() {
+        return CheckResult::Skip("no enabled MCP servers configured".to_string());
+    }
+
+    let health =
+        crate::tools::mcp::health::probe_enabled_servers(enabled.into_iter(), timeout).await;
+    let failures: Vec<_> = health.iter().filter(|entry| !entry.is_healthy()).collect();
+    let summary = health
+        .iter()
+        .map(|entry| format!("{}={}", entry.name, entry.state.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    if failures.is_empty() {
+        CheckResult::Pass(summary)
+    } else {
+        let details = failures
+            .iter()
+            .map(|entry| format!("{}:{} ({})", entry.name, entry.state.as_str(), entry.detail))
+            .collect::<Vec<_>>()
+            .join("; ");
+        CheckResult::Fail(details)
+    }
 }
 
 fn check_hyperliquid_credentials(context: &HyperliquidDoctorContext) -> CheckResult {

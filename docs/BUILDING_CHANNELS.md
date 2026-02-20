@@ -195,6 +195,10 @@ Create `my-channel.capabilities.json`:
   "type": "channel",
   "name": "my-channel",
   "description": "My messaging platform channel",
+  "host_compatibility": {
+    "wit_world": "sandboxed-channel",
+    "host_abi_version": 1
+  },
   "setup": {
     "required_secrets": [
       {
@@ -243,6 +247,9 @@ Create `my-channel.capabilities.json`:
   }
 }
 ```
+
+`host_compatibility` is required. LiquidClaw validates this handshake at load
+time and will refuse to start incompatible channels with a rebuild error.
 
 ## Building and Deploying
 

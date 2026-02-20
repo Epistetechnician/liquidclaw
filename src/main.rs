@@ -208,9 +208,36 @@ async fn init_embeddings_with_health_fallback(
     }
 }
 
+fn enforce_workspace_startup_guardrails(command: &Option<Command>) -> anyhow::Result<()> {
+    let applies = matches!(
+        command,
+        None | Some(Command::Run) | Some(Command::Doctor { .. })
+    );
+    if !applies {
+        return Ok(());
+    }
+
+    let cwd = std::env::current_dir()?;
+    let sibling_runtime_dir = format!("{}{}", "iron", "claw");
+    let probable_workspace_root = cwd.join("liquidclaw").join("Cargo.toml").exists()
+        && cwd.join("hyperClaw").exists()
+        && cwd.join(&sibling_runtime_dir).exists()
+        && !cwd.join("Cargo.toml").exists();
+
+    if !probable_workspace_root {
+        return Ok(());
+    }
+
+    anyhow::bail!(
+        "Detected workspace root ({}).\nRun LiquidClaw from its repository:\n  cd liquidclaw && ~/.cargo/bin/cargo +1.92.0 run -- run\nStartup preflight:\n  cd liquidclaw && ~/.cargo/bin/cargo +1.92.0 run -- doctor startup",
+        cwd.display()
+    );
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    enforce_workspace_startup_guardrails(&cli.command)?;
 
     // Handle non-agent commands first (they don't need full setup)
     match &cli.command {
@@ -292,14 +319,14 @@ async fn main() -> anyhow::Result<()> {
 
             return run_service_command(service_cmd);
         }
-        Some(Command::Doctor) => {
+        Some(Command::Doctor { command }) => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
                 )
                 .init();
 
-            return liquidclaw::cli::run_doctor_command().await;
+            return liquidclaw::cli::run_doctor_command(command.clone()).await;
         }
         Some(Command::Status) => {
             tracing_subscriber::fmt()

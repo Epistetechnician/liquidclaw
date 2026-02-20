@@ -2,6 +2,10 @@
   "type": "channel",
   "name": "whatsapp",
   "description": "WhatsApp Cloud API channel for receiving and responding to WhatsApp messages",
+  "host_compatibility": {
+    "wit_world": "sandboxed-channel",
+    "host_abi_version": 1
+  },
   "setup": {
     "required_secrets": [
       {

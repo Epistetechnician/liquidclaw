@@ -63,6 +63,11 @@ wasmtime::component::bindgen!({
     },
 });
 
+/// Host-side WIT world name expected by channel components.
+pub const CHANNEL_WIT_WORLD: &str = "sandboxed-channel";
+/// Host-side compatibility version for channel capability metadata.
+pub const CHANNEL_HOST_ABI_VERSION: u32 = 1;
+
 /// Store data for WASM channel execution.
 ///
 /// Contains the resource limiter, channel-specific host state, and WASI context.

@@ -22,7 +22,7 @@ pub mod status;
 mod tool;
 
 pub use config::{ConfigCommand, run_config_command};
-pub use doctor::run_doctor_command;
+pub use doctor::{DoctorSubcommand, run_doctor_command};
 pub use mcp::{McpCommand, run_mcp_command};
 pub use memory::MemoryCommand;
 #[cfg(feature = "postgres")]
@@ -107,7 +107,10 @@ pub enum Command {
     Service(ServiceCommand),
 
     /// Probe external dependencies and validate configuration
-    Doctor,
+    Doctor {
+        #[command(subcommand)]
+        command: Option<DoctorSubcommand>,
+    },
 
     /// Show system health and diagnostics
     Status,

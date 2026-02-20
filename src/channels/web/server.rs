@@ -2747,9 +2747,63 @@ async fn build_channel_status_response(
                 .channels
                 .wasm_channels_dir
                 .as_ref()
-                .map(|p| p.display().to_string()),
+            .map(|p| p.display().to_string()),
         }),
     });
+
+    let mcp_servers = match crate::tools::mcp::config::load_mcp_servers().await {
+        Ok(servers) => servers,
+        Err(error) => {
+            channels.push(ChannelStatusInfo {
+                name: "mcp_servers".to_string(),
+                configured: false,
+                enabled: false,
+                healthy: false,
+                status: "degraded".to_string(),
+                detail: serde_json::json!({
+                    "error": error.to_string(),
+                }),
+            });
+            crate::tools::mcp::config::McpServersFile::default()
+        }
+    };
+    let mcp_enabled = mcp_servers.enabled_servers().count();
+    if mcp_enabled > 0 {
+        let preflight = crate::tools::mcp::health::probe_enabled_servers(
+            mcp_servers.enabled_servers().cloned(),
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+        let healthy = preflight.iter().all(|entry| entry.is_healthy());
+        channels.push(ChannelStatusInfo {
+            name: "mcp_servers".to_string(),
+            configured: !mcp_servers.servers.is_empty(),
+            enabled: true,
+            healthy,
+            status: if healthy {
+                "healthy".to_string()
+            } else {
+                "degraded".to_string()
+            },
+            detail: serde_json::json!({
+                "enabled_count": mcp_enabled,
+                "configured_count": mcp_servers.servers.len(),
+                "servers": preflight,
+            }),
+        });
+    } else {
+        channels.push(ChannelStatusInfo {
+            name: "mcp_servers".to_string(),
+            configured: !mcp_servers.servers.is_empty(),
+            enabled: false,
+            healthy: true,
+            status: "disabled".to_string(),
+            detail: serde_json::json!({
+                "enabled_count": 0,
+                "configured_count": mcp_servers.servers.len(),
+            }),
+        });
+    }
 
     let overall = if channels.iter().any(|c| c.enabled && !c.healthy) {
         "degraded"

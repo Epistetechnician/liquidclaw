@@ -2,6 +2,10 @@
   "type": "channel",
   "name": "discord",
   "description": "Discord Gateway/Webhook channel for handling slash commands, buttons, and messages",
+  "host_compatibility": {
+    "wit_world": "sandboxed-channel",
+    "host_abi_version": 1
+  },
   "capabilities": {
     "http": {
       "allowlist": [

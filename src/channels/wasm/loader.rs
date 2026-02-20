@@ -16,6 +16,7 @@ use crate::channels::wasm::error::WasmChannelError;
 use crate::channels::wasm::runtime::WasmChannelRuntime;
 use crate::channels::wasm::schema::ChannelCapabilitiesFile;
 use crate::channels::wasm::wrapper::WasmChannel;
+use crate::channels::wasm::wrapper::{CHANNEL_HOST_ABI_VERSION, CHANNEL_WIT_WORLD};
 use crate::pairing::PairingStore;
 
 /// Loads WASM channels from the filesystem.
@@ -64,6 +65,7 @@ impl WasmChannelLoader {
                     let cap_bytes = fs::read(cap_path).await?;
                     let cap_file = ChannelCapabilitiesFile::from_bytes(&cap_bytes)
                         .map_err(|e| WasmChannelError::InvalidCapabilities(e.to_string()))?;
+                    validate_host_compatibility(name, &cap_file)?;
 
                     // Debug: log raw capabilities
                     tracing::debug!(
@@ -224,6 +226,34 @@ impl WasmChannelLoader {
 
         Ok(results)
     }
+}
+
+fn validate_host_compatibility(
+    channel_name: &str,
+    cap_file: &ChannelCapabilitiesFile,
+) -> Result<(), WasmChannelError> {
+    let Some(compatibility) = cap_file.host_compatibility.as_ref() else {
+        return Err(WasmChannelError::InvalidCapabilities(format!(
+            "channel '{}' is missing host_compatibility metadata; rebuild channel with host metadata (expected wit_world='{}', host_abi_version={})",
+            channel_name, CHANNEL_WIT_WORLD, CHANNEL_HOST_ABI_VERSION
+        )));
+    };
+
+    if compatibility.wit_world != CHANNEL_WIT_WORLD {
+        return Err(WasmChannelError::InvalidCapabilities(format!(
+            "channel '{}' targets wit_world='{}' but host requires '{}'; rebuild channel against current WIT",
+            channel_name, compatibility.wit_world, CHANNEL_WIT_WORLD
+        )));
+    }
+
+    if compatibility.host_abi_version != CHANNEL_HOST_ABI_VERSION {
+        return Err(WasmChannelError::InvalidCapabilities(format!(
+            "channel '{}' targets host_abi_version={} but host requires {}; rebuild channel",
+            channel_name, compatibility.host_abi_version, CHANNEL_HOST_ABI_VERSION
+        )));
+    }
+
+    Ok(())
 }
 
 /// A loaded WASM channel with its capabilities file.
