@@ -365,7 +365,7 @@ fn default_hyperliquid_retry_backoff_ms() -> u64 {
 }
 
 fn default_hyperliquid_paper_live_policy() -> String {
-    "paper_only".to_string()
+    "paper_first".to_string()
 }
 
 const TRADING_ENDPOINT_HOST_ALLOWLIST: &[&str] =
@@ -1808,7 +1808,10 @@ mod tests {
         let settings = Settings::default();
 
         assert_eq!(settings.hyperliquid_runtime.network, "testnet");
-        assert_eq!(settings.hyperliquid_runtime.paper_live_policy, "paper_only");
+        assert_eq!(
+            settings.hyperliquid_runtime.paper_live_policy,
+            "paper_first"
+        );
         assert_eq!(settings.wallet_vault_policy.custody_mode, "operator_wallet");
         assert_eq!(settings.wallet_vault_policy.max_position_size_usd, 1_000);
         assert_eq!(settings.wallet_vault_policy.leverage_cap, 2);
