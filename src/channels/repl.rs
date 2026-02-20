@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use regex::Regex;
 use rustyline::completion::Completer;
 use rustyline::config::Config;
 use rustyline::error::ReadlineError;
@@ -351,6 +352,27 @@ fn ws2_incident_style(domain: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn redact_sensitive_preview(raw: &str) -> String {
+    let mut value = raw.to_string();
+
+    let patterns = [
+        (r"(?i)\b(bearer)\s+[a-z0-9._\-~+/]+=*", "$1 [REDACTED]"),
+        (
+            r"(?i)\b(token|api[_\-]?key|secret|password)\b(\s*[:=]\s*)([^,\s]+)",
+            "$1$2[REDACTED]",
+        ),
+        (r"(?i)\bsk-[a-z0-9\-]{10,}\b", "sk-[REDACTED]"),
+    ];
+
+    for (pattern, replacement) in patterns {
+        if let Ok(re) = Regex::new(pattern) {
+            value = re.replace_all(&value, replacement).to_string();
+        }
+    }
+
+    value
+}
+
 fn build_ws2_incident_lines(error: &Ws2RuntimeErrorPayload) -> Vec<String> {
     let (domain, color) = ws2_incident_style(&error.domain);
     let code = if error.code.trim().is_empty() {
@@ -361,7 +383,7 @@ fn build_ws2_incident_lines(error: &Ws2RuntimeErrorPayload) -> Vec<String> {
     let message = if error.message.trim().is_empty() {
         "No incident message provided".to_string()
     } else {
-        truncate_for_preview(&error.message, CLI_STATUS_MAX)
+        truncate_for_preview(&redact_sensitive_preview(&error.message), CLI_STATUS_MAX)
     };
     let retryable = if error.retryable { "yes" } else { "no" };
 
@@ -403,7 +425,7 @@ fn build_ws2_runtime_status_lines(payload: &Ws2RuntimeStatusPayload) -> Vec<Stri
     {
         lines.push(format!(
             "    \x1b[90m{}\x1b[0m",
-            truncate_for_preview(detail, CLI_STATUS_MAX)
+            truncate_for_preview(&redact_sensitive_preview(detail), CLI_STATUS_MAX)
         ));
     }
 
@@ -626,7 +648,8 @@ impl Channel for ReplChannel {
                 if let Some(payload) = parse_ws2_runtime_status(&msg) {
                     render_ws2_runtime_status(&payload);
                 } else if debug || msg.contains("approval") || msg.contains("Approval") {
-                    let display = truncate_for_preview(&msg, CLI_STATUS_MAX);
+                    let display =
+                        truncate_for_preview(&redact_sensitive_preview(&msg), CLI_STATUS_MAX);
                     eprintln!("  \x1b[90m{display}\x1b[0m");
                 }
             }
@@ -788,5 +811,16 @@ mod tests {
         assert!(rendered.contains("code:"));
         assert!(rendered.contains("retryable:"));
         assert!(rendered.contains("message:"));
+    }
+
+    #[test]
+    fn redacts_sensitive_preview_tokens() {
+        let message =
+            "auth failed bearer abc.def.ghi token=abc123 api_key: xyz987 password=letmein";
+        let redacted = redact_sensitive_preview(message);
+        assert!(!redacted.contains("abc.def.ghi"));
+        assert!(!redacted.contains("abc123"));
+        assert!(!redacted.contains("xyz987"));
+        assert!(!redacted.contains("letmein"));
     }
 }

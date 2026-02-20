@@ -45,6 +45,24 @@ impl MessageIntent {
             Self::Unknown => "intent.unknown".to_string(),
         }
     }
+
+    /// Detect live-trading command intents without explicit operator gate.
+    pub fn missing_live_policy_gate(&self) -> bool {
+        match self {
+            Self::Command { command, args } if command == "trade" || command == "execute" => {
+                let requests_live = args
+                    .iter()
+                    .any(|arg| arg.eq_ignore_ascii_case("live") || arg == "--mode=live");
+                let has_gate = args.iter().any(|arg| {
+                    arg == "--live-policy-gate"
+                        || arg == "--live-policy-gate=true"
+                        || arg == "--confirm-live"
+                });
+                requests_live && !has_gate
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Routes messages to appropriate handlers based on explicit commands.
@@ -226,5 +244,20 @@ mod tests {
             args: vec![],
         };
         assert_eq!(cmd.status_label(), "command.tools");
+    }
+
+    #[test]
+    fn test_missing_live_policy_gate_detection() {
+        let intent = MessageIntent::Command {
+            command: "trade".to_string(),
+            args: vec!["live".to_string()],
+        };
+        assert!(intent.missing_live_policy_gate());
+
+        let gated = MessageIntent::Command {
+            command: "trade".to_string(),
+            args: vec!["live".to_string(), "--live-policy-gate=true".to_string()],
+        };
+        assert!(!gated.missing_live_policy_gate());
     }
 }

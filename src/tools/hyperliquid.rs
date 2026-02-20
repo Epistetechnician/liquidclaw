@@ -12,12 +12,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::JobContext;
 use crate::tools::tool::{Tool, ToolError, ToolOutput};
+use crate::tools::wasm::allowlist::{
+    TRADING_ENDPOINT_HOST_ALLOWLIST, VERIFICATION_ENDPOINT_HOST_ALLOWLIST,
+    validate_external_endpoint,
+};
 
 /// Tool for deterministic Hyperliquid paper execution simulation.
 #[derive(Debug, Default)]
 pub struct HyperliquidExecuteTool;
 
 pub const HYPERLIQUID_EXECUTE_TOOL_NAME: &str = "hyperliquid_execute";
+const DEFAULT_TRADING_ENDPOINT: &str = "https://api.hyperliquid-testnet.xyz";
 
 impl HyperliquidExecuteTool {
     pub fn new() -> Self {
@@ -35,6 +40,14 @@ struct HyperliquidExecuteParams {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    paper_live_policy: Option<String>,
+    #[serde(default)]
+    live_policy_gate: Option<bool>,
+    #[serde(default)]
+    trading_endpoint: Option<String>,
+    #[serde(default)]
+    verification_endpoint: Option<String>,
+    #[serde(default)]
     market_context_hash: Option<String>,
     #[serde(default)]
     risk_limits: BTreeMap<String, serde_json::Value>,
@@ -45,6 +58,45 @@ struct HyperliquidExecuteParams {
 enum ExecutionMode {
     Paper,
     Live,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperLivePolicy {
+    PaperOnly,
+    PaperFirst,
+    LiveAllowed,
+}
+
+impl PaperLivePolicy {
+    fn parse(raw: Option<&str>) -> Result<Self, ToolError> {
+        match raw
+            .unwrap_or("paper_only")
+            .trim()
+            .to_ascii_lowercase()
+            .replace('-', "_")
+            .as_str()
+        {
+            "paper" | "paper_only" => Ok(Self::PaperOnly),
+            "paper_first" => Ok(Self::PaperFirst),
+            "live" | "live_allowed" => Ok(Self::LiveAllowed),
+            other => Err(ToolError::InvalidParameters(format!(
+                "invalid paper_live_policy '{}': expected 'paper_only', 'paper_first', or 'live_allowed'",
+                other
+            ))),
+        }
+    }
+
+    fn allows_live(self) -> bool {
+        matches!(self, Self::LiveAllowed)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PaperOnly => "paper_only",
+            Self::PaperFirst => "paper_first",
+            Self::LiveAllowed => "live_allowed",
+        }
+    }
 }
 
 impl ExecutionMode {
@@ -161,6 +213,18 @@ fn parse_symbol(raw: &str) -> Result<String, ToolError> {
     Ok(normalized)
 }
 
+fn policy_from_ctx_metadata(ctx: &JobContext) -> Option<&str> {
+    ctx.metadata
+        .get("hyperliquid_runtime")
+        .and_then(|runtime| runtime.get("paper_live_policy"))
+        .and_then(|value| value.as_str())
+        .or_else(|| {
+            ctx.metadata
+                .get("paper_live_policy")
+                .and_then(|value| value.as_str())
+        })
+}
+
 fn deterministic_fills(
     side: ExecutionSide,
     notional: Decimal,
@@ -244,6 +308,23 @@ impl Tool for HyperliquidExecuteTool {
                     "enum": ["paper", "live"],
                     "description": "Execution mode. Defaults to paper."
                 },
+                "paper_live_policy": {
+                    "type": "string",
+                    "enum": ["paper_only", "paper_first", "live_allowed"],
+                    "description": "Policy gate for live execution. Defaults to paper_only."
+                },
+                "live_policy_gate": {
+                    "type": "boolean",
+                    "description": "Explicit live execution acknowledgement. Required when mode=live."
+                },
+                "trading_endpoint": {
+                    "type": "string",
+                    "description": "Trading API endpoint to validate against allowlist."
+                },
+                "verification_endpoint": {
+                    "type": "string",
+                    "description": "Verification API endpoint to validate against allowlist."
+                },
                 "symbol": {
                     "type": "string",
                     "description": "Hyperliquid symbol (for example BTC-USD)."
@@ -277,7 +358,7 @@ impl Tool for HyperliquidExecuteTool {
     async fn execute(
         &self,
         params: serde_json::Value,
-        _ctx: &JobContext,
+        ctx: &JobContext,
     ) -> Result<ToolOutput, ToolError> {
         let start = std::time::Instant::now();
 
@@ -292,6 +373,55 @@ impl Tool for HyperliquidExecuteTool {
         }
 
         let mode = ExecutionMode::parse(parsed.mode.as_deref())?;
+        let policy = PaperLivePolicy::parse(
+            parsed
+                .paper_live_policy
+                .as_deref()
+                .or_else(|| policy_from_ctx_metadata(ctx)),
+        )?;
+
+        let trading_endpoint = parsed
+            .trading_endpoint
+            .as_deref()
+            .unwrap_or(DEFAULT_TRADING_ENDPOINT);
+        validate_external_endpoint(
+            trading_endpoint,
+            TRADING_ENDPOINT_HOST_ALLOWLIST,
+            &["https"],
+        )
+        .map_err(|reason| {
+            ToolError::NotAuthorized(format!(
+                "trading endpoint '{}' blocked by allowlist: {}",
+                trading_endpoint, reason
+            ))
+        })?;
+
+        if let Some(verification_endpoint) = parsed.verification_endpoint.as_deref() {
+            validate_external_endpoint(
+                verification_endpoint,
+                VERIFICATION_ENDPOINT_HOST_ALLOWLIST,
+                &["https"],
+            )
+            .map_err(|reason| {
+                ToolError::NotAuthorized(format!(
+                    "verification endpoint '{}' blocked by allowlist: {}",
+                    verification_endpoint, reason
+                ))
+            })?;
+        }
+
+        if mode == ExecutionMode::Live && !policy.allows_live() {
+            return Err(ToolError::NotAuthorized(format!(
+                "live execution blocked by policy '{}'; requires 'live_allowed'",
+                policy.as_str()
+            )));
+        }
+        if mode == ExecutionMode::Live && !parsed.live_policy_gate.unwrap_or(false) {
+            return Err(ToolError::NotAuthorized(
+                "live execution blocked: explicit live_policy_gate=true is required".to_string(),
+            ));
+        }
+
         let symbol = parse_symbol(&parsed.symbol)?;
         let side = ExecutionSide::parse(&parsed.side)?;
         let notional = parse_decimal("notional", &parsed.notional)?;
@@ -425,6 +555,126 @@ mod tests {
         let tool = HyperliquidExecuteTool::new();
         assert!(tool.requires_approval_for(&serde_json::json!({ "mode": "live" })));
         assert!(!tool.requires_approval_for(&serde_json::json!({ "mode": "paper" })));
+    }
+
+    #[tokio::test]
+    async fn live_mode_blocked_without_live_allowed_policy() {
+        let tool = HyperliquidExecuteTool::new();
+        let ctx = JobContext::default();
+        let err = tool
+            .execute(
+                serde_json::json!({
+                    "intent_id": "intent_live_blocked",
+                    "mode": "live",
+                    "live_policy_gate": true,
+                    "symbol": "BTC-USD",
+                    "side": "buy",
+                    "notional": "100",
+                    "price_ref": "50000"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ToolError::NotAuthorized(_)));
+        assert!(err.to_string().contains("live execution blocked by policy"));
+    }
+
+    #[tokio::test]
+    async fn live_mode_requires_explicit_policy_gate_flag() {
+        let tool = HyperliquidExecuteTool::new();
+        let mut ctx = JobContext::default();
+        ctx.metadata = serde_json::json!({
+            "hyperliquid_runtime": {
+                "paper_live_policy": "live_allowed"
+            }
+        });
+        let err = tool
+            .execute(
+                serde_json::json!({
+                    "intent_id": "intent_live_gate",
+                    "mode": "live",
+                    "symbol": "BTC-USD",
+                    "side": "buy",
+                    "notional": "100",
+                    "price_ref": "50000"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ToolError::NotAuthorized(_)));
+        assert!(err.to_string().contains("live_policy_gate=true"));
+    }
+
+    #[tokio::test]
+    async fn live_mode_allowed_with_live_policy_and_gate() {
+        let tool = HyperliquidExecuteTool::new();
+        let output = tool
+            .execute(
+                serde_json::json!({
+                    "intent_id": "intent_live_allowed",
+                    "mode": "live",
+                    "paper_live_policy": "live_allowed",
+                    "live_policy_gate": true,
+                    "symbol": "BTC-USD",
+                    "side": "buy",
+                    "notional": "100",
+                    "price_ref": "50000",
+                    "trading_endpoint": "https://api.hyperliquid.xyz"
+                }),
+                &JobContext::default(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(output.result["mode"], "live");
+    }
+
+    #[tokio::test]
+    async fn blocks_non_allowlisted_trading_endpoint() {
+        let tool = HyperliquidExecuteTool::new();
+        let err = tool
+            .execute(
+                serde_json::json!({
+                    "intent_id": "intent_bad_endpoint",
+                    "symbol": "BTC-USD",
+                    "side": "buy",
+                    "notional": "100",
+                    "price_ref": "50000",
+                    "trading_endpoint": "https://evil.example"
+                }),
+                &JobContext::default(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ToolError::NotAuthorized(_)));
+        assert!(err.to_string().contains("trading endpoint"));
+    }
+
+    #[tokio::test]
+    async fn blocks_non_allowlisted_verification_endpoint() {
+        let tool = HyperliquidExecuteTool::new();
+        let err = tool
+            .execute(
+                serde_json::json!({
+                    "intent_id": "intent_bad_verify_endpoint",
+                    "symbol": "BTC-USD",
+                    "side": "buy",
+                    "notional": "100",
+                    "price_ref": "50000",
+                    "verification_endpoint": "https://evil.example"
+                }),
+                &JobContext::default(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ToolError::NotAuthorized(_)));
+        assert!(err.to_string().contains("verification endpoint"));
     }
 
     #[tokio::test]
