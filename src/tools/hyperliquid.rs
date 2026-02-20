@@ -12,10 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::JobContext;
 use crate::tools::tool::{Tool, ToolError, ToolOutput};
-use crate::tools::wasm::allowlist::{
-    TRADING_ENDPOINT_HOST_ALLOWLIST, VERIFICATION_ENDPOINT_HOST_ALLOWLIST,
-    validate_external_endpoint,
-};
 
 /// Tool for deterministic Hyperliquid paper execution simulation.
 #[derive(Debug, Default)]
@@ -23,6 +19,14 @@ pub struct HyperliquidExecuteTool;
 
 pub const HYPERLIQUID_EXECUTE_TOOL_NAME: &str = "hyperliquid_execute";
 const DEFAULT_TRADING_ENDPOINT: &str = "https://api.hyperliquid-testnet.xyz";
+const TRADING_ENDPOINT_HOST_ALLOWLIST: &[&str] =
+    &["api.hyperliquid.xyz", "api.hyperliquid-testnet.xyz"];
+const VERIFICATION_ENDPOINT_HOST_ALLOWLIST: &[&str] = &[
+    "verify.eigencloud.xyz",
+    "verify.eigencloud.example",
+    "localhost",
+    "127.0.0.1",
+];
 
 impl HyperliquidExecuteTool {
     pub fn new() -> Self {
@@ -70,7 +74,7 @@ enum PaperLivePolicy {
 impl PaperLivePolicy {
     fn parse(raw: Option<&str>) -> Result<Self, ToolError> {
         match raw
-            .unwrap_or("paper_only")
+            .unwrap_or("paper_first")
             .trim()
             .to_ascii_lowercase()
             .replace('-', "_")
@@ -225,6 +229,68 @@ fn policy_from_ctx_metadata(ctx: &JobContext) -> Option<&str> {
         })
 }
 
+fn endpoint_host_matches(host: &str, allowlist_entry: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let entry = allowlist_entry.trim().to_ascii_lowercase();
+    if host.is_empty() || entry.is_empty() {
+        return false;
+    }
+
+    if let Some(suffix) = entry.strip_prefix("*.") {
+        if suffix.is_empty() || host == suffix {
+            return false;
+        }
+        host.ends_with(&format!(".{suffix}"))
+    } else {
+        host == entry
+    }
+}
+
+fn endpoint_host_allowlisted(host: &str, host_allowlist: &[&str]) -> bool {
+    host_allowlist
+        .iter()
+        .any(|entry| endpoint_host_matches(host, entry))
+}
+
+fn validate_external_endpoint(
+    endpoint_url: &str,
+    host_allowlist: &[&str],
+    scheme_allowlist: &[&str],
+) -> Result<(), String> {
+    let parsed = url::Url::parse(endpoint_url).map_err(|e| format!("URL parse failed: {e}"))?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL contains userinfo (@), which is not allowed".to_string());
+    }
+
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let scheme_allowed = scheme_allowlist
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed));
+    if !scheme_allowed {
+        return Err(format!(
+            "scheme '{}' is not allowed (allowed: {})",
+            scheme,
+            scheme_allowlist.join(", ")
+        ));
+    }
+
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL is missing host".to_string())?
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    if !endpoint_host_allowlisted(&host, host_allowlist) {
+        return Err(format!(
+            "host '{}' is not allowlisted (allowed: {})",
+            host,
+            host_allowlist.join(", ")
+        ));
+    }
+
+    Ok(())
+}
+
 fn deterministic_fills(
     side: ExecutionSide,
     notional: Decimal,
@@ -311,7 +377,7 @@ impl Tool for HyperliquidExecuteTool {
                 "paper_live_policy": {
                     "type": "string",
                     "enum": ["paper_only", "paper_first", "live_allowed"],
-                    "description": "Policy gate for live execution. Defaults to paper_only."
+                    "description": "Policy gate for live execution. Defaults to paper_first."
                 },
                 "live_policy_gate": {
                     "type": "boolean",

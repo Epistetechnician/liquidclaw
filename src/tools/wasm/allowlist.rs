@@ -76,10 +76,12 @@ impl fmt::Display for DenyReason {
 }
 
 /// Explicit trading endpoint allowlist for Hyperliquid integration.
+#[allow(dead_code)]
 pub const TRADING_ENDPOINT_HOST_ALLOWLIST: &[&str] =
     &["api.hyperliquid.xyz", "api.hyperliquid-testnet.xyz"];
 
 /// Explicit verification endpoint allowlist for EigenCloud integration.
+#[allow(dead_code)]
 pub const VERIFICATION_ENDPOINT_HOST_ALLOWLIST: &[&str] = &[
     "verify.eigencloud.xyz",
     "verify.eigencloud.example",
@@ -90,6 +92,7 @@ pub const VERIFICATION_ENDPOINT_HOST_ALLOWLIST: &[&str] = &[
 /// Check whether a concrete host matches an allowlist entry.
 ///
 /// Supports exact host entries and wildcard suffix entries in the form `*.example.com`.
+#[allow(dead_code)]
 pub fn endpoint_host_matches(host: &str, allowlist_entry: &str) -> bool {
     let host = host.trim().to_ascii_lowercase();
     let entry = allowlist_entry.trim().to_ascii_lowercase();
@@ -108,6 +111,7 @@ pub fn endpoint_host_matches(host: &str, allowlist_entry: &str) -> bool {
 }
 
 /// Check whether a concrete host is allowlisted by any entry.
+#[allow(dead_code)]
 pub fn endpoint_host_allowlisted(host: &str, allowlist: &[&str]) -> bool {
     allowlist
         .iter()
@@ -115,6 +119,7 @@ pub fn endpoint_host_allowlisted(host: &str, allowlist: &[&str]) -> bool {
 }
 
 /// Validate an external endpoint URL against explicit host and scheme allowlists.
+#[allow(dead_code)]
 pub fn validate_external_endpoint(
     endpoint_url: &str,
     host_allowlist: &[&str],
