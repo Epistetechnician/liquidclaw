@@ -655,18 +655,30 @@ impl PgBackend {
                 intent_id UUID PRIMARY KEY,
                 agent_id UUID,
                 user_id TEXT NOT NULL,
+                signal_hash TEXT,
                 intent_hash TEXT NOT NULL,
                 receipt_id UUID NOT NULL,
                 receipt_hash TEXT NOT NULL,
                 verification_id UUID,
                 verification_hash TEXT,
                 verification_status TEXT,
+                settlement_id UUID,
+                settlement_hash TEXT,
+                provider_attributions JSONB NOT NULL DEFAULT '[]'::jsonb,
+                mirrored_pnl_usd TEXT,
+                revenue_share_fee_usd TEXT,
                 chain_hash TEXT NOT NULL,
                 workspace_path TEXT NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             CREATE INDEX IF NOT EXISTS idx_intent_audit_user ON intent_audit_records(user_id);
             CREATE INDEX IF NOT EXISTS idx_intent_audit_chain ON intent_audit_records(chain_hash);
+            ALTER TABLE intent_audit_records ADD COLUMN IF NOT EXISTS signal_hash TEXT;
+            ALTER TABLE intent_audit_records ADD COLUMN IF NOT EXISTS settlement_id UUID;
+            ALTER TABLE intent_audit_records ADD COLUMN IF NOT EXISTS settlement_hash TEXT;
+            ALTER TABLE intent_audit_records ADD COLUMN IF NOT EXISTS provider_attributions JSONB NOT NULL DEFAULT '[]'::jsonb;
+            ALTER TABLE intent_audit_records ADD COLUMN IF NOT EXISTS mirrored_pnl_usd TEXT;
+            ALTER TABLE intent_audit_records ADD COLUMN IF NOT EXISTS revenue_share_fee_usd TEXT;
             "#,
         )
         .await?;
@@ -677,17 +689,29 @@ impl PgBackend {
         let verification_status = row
             .get::<_, Option<String>>("verification_status")
             .and_then(|value| VerificationStatus::from_str(&value));
+        let provider_attributions = row
+            .get::<_, serde_json::Value>("provider_attributions")
+            .as_array()
+            .cloned()
+            .and_then(|arr| serde_json::from_value(serde_json::Value::Array(arr)).ok())
+            .unwrap_or_default();
 
         IntentAuditRecord {
             intent_id: row.get("intent_id"),
             agent_id: row.get("agent_id"),
             user_id: row.get("user_id"),
+            signal_hash: row.get("signal_hash"),
             intent_hash: row.get("intent_hash"),
             receipt_id: row.get("receipt_id"),
             receipt_hash: row.get("receipt_hash"),
             verification_id: row.get("verification_id"),
             verification_hash: row.get("verification_hash"),
             verification_status,
+            settlement_id: row.get("settlement_id"),
+            settlement_hash: row.get("settlement_hash"),
+            provider_attributions,
+            mirrored_pnl_usd: row.get("mirrored_pnl_usd"),
+            revenue_share_fee_usd: row.get("revenue_share_fee_usd"),
             workspace_path: row.get("workspace_path"),
             chain_hash: row.get("chain_hash"),
             created_at: row.get("created_at"),
@@ -705,30 +729,44 @@ impl IntentAuditStore for PgBackend {
         self.ensure_intent_audit_table(&conn).await?;
 
         let verification_status = record.verification_status.map(|status| status.as_str());
+        let provider_attributions = serde_json::to_value(&record.provider_attributions)
+            .map_err(|e| DatabaseError::Query(e.to_string()))?;
         conn.execute(
             r#"
             INSERT INTO intent_audit_records (
                 intent_id,
                 agent_id,
                 user_id,
+                signal_hash,
                 intent_hash,
                 receipt_id,
                 receipt_hash,
                 verification_id,
                 verification_hash,
                 verification_status,
+                settlement_id,
+                settlement_hash,
+                provider_attributions,
+                mirrored_pnl_usd,
+                revenue_share_fee_usd,
                 chain_hash,
                 workspace_path,
                 created_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
             ON CONFLICT (intent_id) DO UPDATE SET
                 agent_id = EXCLUDED.agent_id,
+                signal_hash = EXCLUDED.signal_hash,
                 intent_hash = EXCLUDED.intent_hash,
                 receipt_id = EXCLUDED.receipt_id,
                 receipt_hash = EXCLUDED.receipt_hash,
                 verification_id = EXCLUDED.verification_id,
                 verification_hash = EXCLUDED.verification_hash,
                 verification_status = EXCLUDED.verification_status,
+                settlement_id = EXCLUDED.settlement_id,
+                settlement_hash = EXCLUDED.settlement_hash,
+                provider_attributions = EXCLUDED.provider_attributions,
+                mirrored_pnl_usd = EXCLUDED.mirrored_pnl_usd,
+                revenue_share_fee_usd = EXCLUDED.revenue_share_fee_usd,
                 chain_hash = EXCLUDED.chain_hash,
                 workspace_path = EXCLUDED.workspace_path,
                 created_at = EXCLUDED.created_at
@@ -737,12 +775,18 @@ impl IntentAuditStore for PgBackend {
                 &record.intent_id,
                 &record.agent_id,
                 &record.user_id,
+                &record.signal_hash,
                 &record.intent_hash,
                 &record.receipt_id,
                 &record.receipt_hash,
                 &record.verification_id,
                 &record.verification_hash,
                 &verification_status,
+                &record.settlement_id,
+                &record.settlement_hash,
+                &provider_attributions,
+                &record.mirrored_pnl_usd,
+                &record.revenue_share_fee_usd,
                 &record.chain_hash,
                 &record.workspace_path,
                 &record.created_at,
@@ -756,6 +800,12 @@ impl IntentAuditStore for PgBackend {
             "chain_hash": record.chain_hash,
             "workspace_path": record.workspace_path,
             "verification_status": verification_status,
+            "signal_hash": record.signal_hash,
+            "settlement_id": record.settlement_id,
+            "settlement_hash": record.settlement_hash,
+            "provider_attributions": record.provider_attributions,
+            "mirrored_pnl_usd": record.mirrored_pnl_usd,
+            "revenue_share_fee_usd": record.revenue_share_fee_usd,
             "created_at": record.created_at,
         });
 

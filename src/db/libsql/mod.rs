@@ -21,6 +21,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use libsql::{Connection, Database as LibSqlDatabase};
 use rust_decimal::Decimal;
+use uuid::Uuid;
 
 use crate::agent::{
     IntentAuditRecord, VerificationStatus,
@@ -140,12 +141,18 @@ impl LibSqlBackend {
                 intent_id TEXT PRIMARY KEY,
                 agent_id TEXT,
                 user_id TEXT NOT NULL,
+                signal_hash TEXT,
                 intent_hash TEXT NOT NULL,
                 receipt_id TEXT NOT NULL,
                 receipt_hash TEXT NOT NULL,
                 verification_id TEXT,
                 verification_hash TEXT,
                 verification_status TEXT,
+                settlement_id TEXT,
+                settlement_hash TEXT,
+                provider_attributions TEXT NOT NULL DEFAULT '[]',
+                mirrored_pnl_usd TEXT,
+                revenue_share_fee_usd TEXT,
                 chain_hash TEXT NOT NULL,
                 workspace_path TEXT NOT NULL,
                 created_at TEXT NOT NULL
@@ -154,6 +161,28 @@ impl LibSqlBackend {
             (),
         )
         .await?;
+        for stmt in [
+            "ALTER TABLE intent_audit_records ADD COLUMN signal_hash TEXT",
+            "ALTER TABLE intent_audit_records ADD COLUMN settlement_id TEXT",
+            "ALTER TABLE intent_audit_records ADD COLUMN settlement_hash TEXT",
+            "ALTER TABLE intent_audit_records ADD COLUMN provider_attributions TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE intent_audit_records ADD COLUMN mirrored_pnl_usd TEXT",
+            "ALTER TABLE intent_audit_records ADD COLUMN revenue_share_fee_usd TEXT",
+        ] {
+            if let Err(e) = conn.execute(stmt, ()).await {
+                // Existing deployments may already have these columns.
+                if !e
+                    .to_string()
+                    .to_lowercase()
+                    .contains("duplicate column name")
+                {
+                    return Err(DatabaseError::Query(format!(
+                        "failed intent_audit_records schema upgrade: {} ({})",
+                        stmt, e
+                    )));
+                }
+            }
+        }
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_intent_audit_user ON intent_audit_records(user_id)",
             (),
@@ -219,48 +248,62 @@ pub(crate) fn parse_job_state(s: &str) -> JobState {
         "cancelled" => JobState::Cancelled,
         _ => JobState::Pending,
     }
+}
 
-    fn parse_uuid_opt(value: Option<String>) -> Result<Option<Uuid>, DatabaseError> {
-        match value {
-            Some(text) => Ok(Some(
-                Uuid::parse_str(&text).map_err(|e| DatabaseError::Query(e.to_string()))?,
-            )),
-            None => Ok(None),
-        }
+fn parse_uuid_opt(value: Option<String>) -> Result<Option<Uuid>, DatabaseError> {
+    match value {
+        Some(text) => Ok(Some(
+            Uuid::parse_str(&text).map_err(|e| DatabaseError::Query(e.to_string()))?,
+        )),
+        None => Ok(None),
     }
+}
 
-    fn row_to_intent_audit_record(row: &libsql::Row) -> Result<IntentAuditRecord, DatabaseError> {
-        let intent_id =
-            Uuid::parse_str(&get_text(row, 0)).map_err(|e| DatabaseError::Query(e.to_string()))?;
-        let agent_id = parse_uuid_opt(get_opt_text(row, 1))?;
-        let user_id = get_text(row, 2);
-        let intent_hash = get_text(row, 3);
-        let receipt_id =
-            Uuid::parse_str(&get_text(row, 4)).map_err(|e| DatabaseError::Query(e.to_string()))?;
-        let receipt_hash = get_text(row, 5);
-        let verification_id = parse_uuid_opt(get_opt_text(row, 6))?;
-        let verification_hash = get_opt_text(row, 7);
-        let verification_status =
-            get_opt_text(row, 8).and_then(|value| VerificationStatus::from_str(&value));
-        let chain_hash = get_text(row, 9);
-        let workspace_path = get_text(row, 10);
-        let created_at = get_ts(row, 11);
+fn row_to_intent_audit_record(row: &libsql::Row) -> Result<IntentAuditRecord, DatabaseError> {
+    let intent_id =
+        Uuid::parse_str(&get_text(row, 0)).map_err(|e| DatabaseError::Query(e.to_string()))?;
+    let agent_id = parse_uuid_opt(get_opt_text(row, 1))?;
+    let user_id = get_text(row, 2);
+    let signal_hash = get_opt_text(row, 3);
+    let intent_hash = get_text(row, 4);
+    let receipt_id =
+        Uuid::parse_str(&get_text(row, 5)).map_err(|e| DatabaseError::Query(e.to_string()))?;
+    let receipt_hash = get_text(row, 6);
+    let verification_id = parse_uuid_opt(get_opt_text(row, 7))?;
+    let verification_hash = get_opt_text(row, 8);
+    let verification_status =
+        get_opt_text(row, 9).and_then(|value| VerificationStatus::from_str(&value));
+    let settlement_id = parse_uuid_opt(get_opt_text(row, 10))?;
+    let settlement_hash = get_opt_text(row, 11);
+    let provider_attributions = get_opt_text(row, 12)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let mirrored_pnl_usd = get_opt_text(row, 13);
+    let revenue_share_fee_usd = get_opt_text(row, 14);
+    let chain_hash = get_text(row, 15);
+    let workspace_path = get_text(row, 16);
+    let created_at = get_ts(row, 17);
 
-        Ok(IntentAuditRecord {
-            intent_id,
-            agent_id,
-            user_id,
-            intent_hash,
-            receipt_id,
-            receipt_hash,
-            verification_id,
-            verification_hash,
-            verification_status,
-            workspace_path,
-            chain_hash,
-            created_at,
-        })
-    }
+    Ok(IntentAuditRecord {
+        intent_id,
+        agent_id,
+        user_id,
+        signal_hash,
+        intent_hash,
+        receipt_id,
+        receipt_hash,
+        verification_id,
+        verification_hash,
+        verification_status,
+        settlement_id,
+        settlement_hash,
+        provider_attributions,
+        mirrored_pnl_usd,
+        revenue_share_fee_usd,
+        workspace_path,
+        chain_hash,
+        created_at,
+    })
 }
 
 /// Extract a text column from a libsql Row, returning empty string for NULL.
@@ -472,24 +515,36 @@ impl IntentAuditStore for LibSqlBackend {
                 intent_id,
                 agent_id,
                 user_id,
+                signal_hash,
                 intent_hash,
                 receipt_id,
                 receipt_hash,
                 verification_id,
                 verification_hash,
                 verification_status,
+                settlement_id,
+                settlement_hash,
+                provider_attributions,
+                mirrored_pnl_usd,
+                revenue_share_fee_usd,
                 chain_hash,
                 workspace_path,
                 created_at
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
             ON CONFLICT (intent_id) DO UPDATE SET
                 agent_id = excluded.agent_id,
+                signal_hash = excluded.signal_hash,
                 intent_hash = excluded.intent_hash,
                 receipt_id = excluded.receipt_id,
                 receipt_hash = excluded.receipt_hash,
                 verification_id = excluded.verification_id,
                 verification_hash = excluded.verification_hash,
                 verification_status = excluded.verification_status,
+                settlement_id = excluded.settlement_id,
+                settlement_hash = excluded.settlement_hash,
+                provider_attributions = excluded.provider_attributions,
+                mirrored_pnl_usd = excluded.mirrored_pnl_usd,
+                revenue_share_fee_usd = excluded.revenue_share_fee_usd,
                 chain_hash = excluded.chain_hash,
                 workspace_path = excluded.workspace_path,
                 created_at = excluded.created_at
@@ -498,12 +553,19 @@ impl IntentAuditStore for LibSqlBackend {
                 record.intent_id.to_string(),
                 record.agent_id.map(|id| id.to_string()),
                 record.user_id.as_str(),
+                record.signal_hash.as_deref(),
                 record.intent_hash.as_str(),
                 record.receipt_id.to_string(),
                 record.receipt_hash.as_str(),
                 record.verification_id.map(|id| id.to_string()),
                 record.verification_hash.as_deref(),
                 verification_status,
+                record.settlement_id.map(|id| id.to_string()),
+                record.settlement_hash.as_deref(),
+                serde_json::to_string(&record.provider_attributions)
+                    .unwrap_or_else(|_| "[]".to_string()),
+                record.mirrored_pnl_usd.as_deref(),
+                record.revenue_share_fee_usd.as_deref(),
                 record.chain_hash.as_str(),
                 record.workspace_path.as_str(),
                 fmt_ts(&record.created_at),
@@ -517,6 +579,12 @@ impl IntentAuditStore for LibSqlBackend {
             "chain_hash": record.chain_hash,
             "workspace_path": record.workspace_path,
             "verification_status": verification_status,
+            "signal_hash": record.signal_hash,
+            "settlement_id": record.settlement_id,
+            "settlement_hash": record.settlement_hash,
+            "provider_attributions": record.provider_attributions,
+            "mirrored_pnl_usd": record.mirrored_pnl_usd,
+            "revenue_share_fee_usd": record.revenue_share_fee_usd,
             "created_at": record.created_at,
         });
 
@@ -550,8 +618,10 @@ impl IntentAuditStore for LibSqlBackend {
         let mut rows = conn
             .query(
                 r#"
-                SELECT intent_id, agent_id, user_id, intent_hash, receipt_id, receipt_hash,
+                SELECT intent_id, agent_id, user_id, signal_hash, intent_hash, receipt_id, receipt_hash,
                        verification_id, verification_hash, verification_status,
+                       settlement_id, settlement_hash, provider_attributions,
+                       mirrored_pnl_usd, revenue_share_fee_usd,
                        chain_hash, workspace_path, created_at
                 FROM intent_audit_records
                 WHERE intent_id = ?1
@@ -578,8 +648,10 @@ impl IntentAuditStore for LibSqlBackend {
         let mut rows = conn
             .query(
                 r#"
-                SELECT intent_id, agent_id, user_id, intent_hash, receipt_id, receipt_hash,
+                SELECT intent_id, agent_id, user_id, signal_hash, intent_hash, receipt_id, receipt_hash,
                        verification_id, verification_hash, verification_status,
+                       settlement_id, settlement_hash, provider_attributions,
+                       mirrored_pnl_usd, revenue_share_fee_usd,
                        chain_hash, workspace_path, created_at
                 FROM intent_audit_records
                 WHERE user_id = ?1

@@ -8,7 +8,7 @@ use crate::agent::intent::{
     A2aExecutionIntentContract, ArtifactValidationError, ExecutionReceipt,
     RevenueShareSettlementReceipt, VerificationRecord, deterministic_hash,
 };
-use crate::secrets::types::{VerificationJobCredentialRef, VerificationJobProvider};
+use crate::secrets::{VerificationJobCredentialRef, VerificationJobProvider};
 
 fn validate_hash(field: &'static str, value: &str) -> Result<(), ArtifactValidationError> {
     if value.len() != 64
@@ -86,7 +86,9 @@ impl EigenVerificationJob {
         }
         validate_hash("request_hash", &self.request_hash)?;
         validate_hash("proof_lineage_hash", &self.proof_lineage_hash)?;
-        self.credentials.validate()?;
+        self.credentials
+            .validate()
+            .map_err(|_| ArtifactValidationError::InvalidValue("credentials"))?;
         Ok(())
     }
 
@@ -147,7 +149,9 @@ pub fn create_eigen_verification_job(
         return Err(ArtifactValidationError::EmptyField("endpoint"));
     }
     validate_hash("proof_lineage_hash", &proof_lineage_hash)?;
-    credentials.validate()?;
+    credentials
+        .validate()
+        .map_err(|_| ArtifactValidationError::InvalidValue("credentials"))?;
 
     let seed = VerificationJobSeed {
         provider,
@@ -199,16 +203,14 @@ mod tests {
         let intent = A2aExecutionIntentContract {
             execution_intent_id: Uuid::new_v4(),
             intent_id: Uuid::new_v4(),
-            source_signal_hash:
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .to_string(),
+            source_signal_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_string(),
             policy_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 .to_string(),
             profile_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 .to_string(),
             wallet_attestation_hash:
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .to_string(),
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
             expected_notional: dec!(100),
             expected_leverage: dec!(1),
             created_at: Utc::now(),

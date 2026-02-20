@@ -11,13 +11,13 @@
 //! - Context compaction for long conversations
 
 mod agent_loop;
+pub mod attestation;
 mod commands;
 pub mod compaction;
 pub mod context_monitor;
 pub mod cost_guard;
 mod dispatcher;
 mod heartbeat;
-pub mod attestation;
 pub mod intent;
 pub mod job_monitor;
 mod router;
@@ -42,10 +42,10 @@ pub use intent::{
     A2aCopyTradingMessage, A2aExecutionIntentContract, A2aPolicyNegotiationContract,
     A2aSignalPublicationContract, ArtifactValidationError, CopyTradingInitializationProfile,
     ExecutionMode, ExecutionReceipt, ExecutionSide, INTENT_ARTIFACT_CONTRACT_VERSION,
-    INTENT_ARTIFACT_HASH_ALGORITHM, InformationSharingScope, IntentEnvelope, ProviderRevenueAttribution,
-    ProviderSettlementSplit, RevenueShareSettlementReceipt, RiskLimitsPayload, SignalFeeSchedule,
-    SignalProviderIdentity, SimulatedFill, StrategyPayload, VerificationBackend,
-    VerificationRecord, VerificationStatus, deterministic_hash,
+    INTENT_ARTIFACT_HASH_ALGORITHM, InformationSharingScope, IntentAuditRecord, IntentEnvelope,
+    ProviderRevenueAttribution, ProviderSettlementSplit, RevenueShareSettlementReceipt,
+    RiskLimitsPayload, SignalFeeSchedule, SignalProviderIdentity, SimulatedFill, StrategyPayload,
+    VerificationBackend, VerificationRecord, VerificationStatus, deterministic_hash,
 };
 pub use router::{CompiledCopyTradePolicy, MessageIntent, Router, compile_copytrade_policy};
 pub use routine::{Routine, RoutineAction, RoutineRun, Trigger};

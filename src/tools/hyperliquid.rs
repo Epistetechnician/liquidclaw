@@ -10,9 +10,13 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{CopyTradingInitializationProfile, InformationSharingScope, compile_copytrade_policy};
+use crate::agent::{
+    CopyTradingInitializationProfile, InformationSharingScope, compile_copytrade_policy,
+};
 use crate::context::JobContext;
 use crate::tools::tool::{Tool, ToolError, ToolOutput};
+
+pub const HYPERLIQUID_EXECUTE_TOOL_NAME: &str = "hyperliquid_execute";
 
 /// Tool for deterministic Hyperliquid paper execution simulation.
 #[derive(Debug, Default)]
@@ -296,7 +300,7 @@ fn max_slippage_bps(fills: &[SimulatedFill], price_ref: Decimal) -> Result<Decim
 #[async_trait]
 impl Tool for HyperliquidExecuteTool {
     fn name(&self) -> &str {
-        "hyperliquid_execute"
+        HYPERLIQUID_EXECUTE_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -387,10 +391,7 @@ impl Tool for HyperliquidExecuteTool {
         let side = ExecutionSide::parse(&parsed.side)?;
         let notional = parse_decimal("notional", &parsed.notional)?;
         let price_ref = parse_decimal("price_ref", &parsed.price_ref)?;
-        let leverage = parse_decimal(
-            "leverage",
-            parsed.leverage.as_deref().unwrap_or("1"),
-        )?;
+        let leverage = parse_decimal("leverage", parsed.leverage.as_deref().unwrap_or("1"))?;
 
         let source_signal_hash = parsed
             .source_signal_hash
@@ -428,14 +429,11 @@ impl Tool for HyperliquidExecuteTool {
                 )
             })?;
             let profile = profile_input.to_runtime()?;
-            let policy_text = parsed
-                .natural_language_policy
-                .as_deref()
-                .ok_or_else(|| {
-                    ToolError::InvalidParameters(
-                        "natural_language_policy is required in copytrading mode".to_string(),
-                    )
-                })?;
+            let policy_text = parsed.natural_language_policy.as_deref().ok_or_else(|| {
+                ToolError::InvalidParameters(
+                    "natural_language_policy is required in copytrading mode".to_string(),
+                )
+            })?;
             let compiled_policy = compile_copytrade_policy(policy_text, &profile)
                 .map_err(|e| ToolError::InvalidParameters(e.to_string()))?;
 
@@ -534,7 +532,9 @@ impl Tool for HyperliquidExecuteTool {
         };
         let digest = decision_hash(&seed)?;
         let receipt_id = format!("rcpt_{}", &digest[..24]);
-        let intent_hash = blake3::hash(parsed.intent_id.as_bytes()).to_hex().to_string();
+        let intent_hash = blake3::hash(parsed.intent_id.as_bytes())
+            .to_hex()
+            .to_string();
         if let Some(signal_hash) = source_signal_hash.clone() {
             proof_lineage = Some(CopytradeProofLineage {
                 signal_hash,
