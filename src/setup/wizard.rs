@@ -83,6 +83,10 @@ const WIZARD_PROVIDERS: [&str; 5] = [
     "openai_compatible",
 ];
 
+#[cfg(feature = "postgres")]
+const LOCAL_DOCKER_POSTGRES_URL: &str =
+    "postgres://liquidclaw:liquidclaw@localhost:5432/liquidclaw";
+
 fn normalize_wizard_provider(raw: &str) -> Option<String> {
     let normalized = normalize_llm_backend(raw)?;
     if WIZARD_PROVIDERS.contains(&normalized.as_str()) {
@@ -192,6 +196,7 @@ impl SetupWizard {
             // Step 1: Database
             print_step(1, total_steps, step_titles[0]);
             self.step_database().await?;
+            self.load_existing_settings_from_connected_db().await?;
 
             // Step 2: Security
             print_step(2, total_steps, step_titles[1]);
@@ -332,6 +337,10 @@ impl SetupWizard {
                     return Ok(());
                 }
             }
+        }
+
+        if self.try_local_docker_postgres_bootstrap().await? {
+            return Ok(());
         }
 
         println!();
@@ -568,6 +577,118 @@ impl SetupWizard {
             print_success("Migrations applied");
         }
         Ok(())
+    }
+
+    /// Load existing settings from the selected database so "Keep current ..."
+    /// prompts reflect persisted values instead of defaults.
+    async fn load_existing_settings_from_connected_db(&mut self) -> Result<(), SetupError> {
+        let selected_backend = self.settings.database_backend.clone();
+        let selected_database_url = self.settings.database_url.clone();
+        let selected_libsql_path = self.settings.libsql_path.clone();
+        let selected_libsql_url = self.settings.libsql_url.clone();
+
+        let mut db_map: Option<std::collections::HashMap<String, serde_json::Value>> = None;
+
+        #[cfg(feature = "postgres")]
+        if db_map.is_none()
+            && let Some(ref pool) = self.db_pool
+        {
+            let store = crate::history::Store::from_pool(pool.clone());
+            match store.get_all_settings("default").await {
+                Ok(map) if !map.is_empty() => db_map = Some(map),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("Failed to load existing settings from postgres: {}", e);
+                }
+            }
+        }
+
+        #[cfg(feature = "libsql")]
+        if db_map.is_none()
+            && let Some(ref backend) = self.db_backend
+        {
+            use crate::db::SettingsStore as _;
+            match backend.get_all_settings("default").await {
+                Ok(map) if !map.is_empty() => db_map = Some(map),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("Failed to load existing settings from libsql: {}", e);
+                }
+            }
+        }
+
+        if let Some(map) = db_map {
+            let mut loaded = Settings::from_db_map(&map);
+
+            // Preserve Step 1 bootstrap selections as authoritative for this run.
+            loaded.database_backend = selected_backend;
+            loaded.database_url = selected_database_url;
+            loaded.libsql_path = selected_libsql_path;
+            loaded.libsql_url = selected_libsql_url;
+
+            self.settings = loaded;
+            print_info("Loaded existing settings from database.");
+        }
+
+        Ok(())
+    }
+
+    /// Offer to spin up a local PostgreSQL instance in Docker for zero-friction setup.
+    #[cfg(feature = "postgres")]
+    async fn try_local_docker_postgres_bootstrap(&mut self) -> Result<bool, SetupError> {
+        println!();
+        if !confirm("Start local PostgreSQL in Docker for this setup?", true)
+            .map_err(SetupError::Io)?
+        {
+            return Ok(false);
+        }
+
+        print_info("Starting local PostgreSQL via Docker...");
+        let start_msg = match start_local_postgres_via_docker() {
+            Ok(message) => message,
+            Err(err) => {
+                print_error(&format!("Could not start Docker PostgreSQL: {}", err));
+                return Ok(false);
+            }
+        };
+        print_success(&start_msg);
+
+        let display_url = mask_password_in_url(LOCAL_DOCKER_POSTGRES_URL);
+        print_info(&format!(
+            "Waiting for database readiness at {}...",
+            display_url
+        ));
+
+        let mut last_error: Option<String> = None;
+        for _ in 0..30 {
+            match self
+                .test_database_connection_postgres(LOCAL_DOCKER_POSTGRES_URL)
+                .await
+            {
+                Ok(()) => {
+                    print_success("Database connection successful");
+                    self.run_migrations_postgres().await?;
+                    self.settings.database_url = Some(LOCAL_DOCKER_POSTGRES_URL.to_string());
+                    print_success("Local Docker PostgreSQL configured");
+                    return Ok(true);
+                }
+                Err(err) => {
+                    last_error = Some(err.to_string());
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        }
+
+        if let Some(err) = last_error {
+            print_error(&format!(
+                "Docker PostgreSQL started but did not become ready in time: {}",
+                err
+            ));
+        } else {
+            print_error("Docker PostgreSQL started but did not become ready in time.");
+        }
+
+        Ok(false)
     }
 
     /// Step 2: Security (secrets master key).
@@ -3303,6 +3424,106 @@ fn mask_api_key(key: &str) -> String {
     let prefix: String = chars[..6].iter().collect();
     let suffix: String = chars[chars.len() - 4..].iter().collect();
     format!("{prefix}...{suffix}")
+}
+
+#[cfg(feature = "postgres")]
+fn start_local_postgres_via_docker() -> Result<String, String> {
+    let docker_check = std::process::Command::new("docker")
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("failed to execute docker: {}", e))?;
+    if !docker_check.status.success() {
+        return Err(command_output_error("docker --version", &docker_check));
+    }
+
+    if let Some(compose_path) = find_compose_file_for_wizard() {
+        let compose_output = std::process::Command::new("docker")
+            .arg("compose")
+            .arg("-f")
+            .arg(&compose_path)
+            .args(["up", "-d", "postgres"])
+            .output()
+            .map_err(|e| format!("failed to execute docker compose: {}", e))?;
+        if !compose_output.status.success() {
+            return Err(command_output_error(
+                "docker compose up -d postgres",
+                &compose_output,
+            ));
+        }
+        return Ok(format!(
+            "Started postgres service via {}",
+            compose_path.display()
+        ));
+    }
+
+    // Fallback when no compose file is available (installed binary use-cases).
+    let container_name = "liquidclaw-postgres";
+    let start_existing = std::process::Command::new("docker")
+        .args(["start", container_name])
+        .output();
+    if let Ok(output) = start_existing
+        && output.status.success()
+    {
+        return Ok(format!(
+            "Started existing Docker container '{}'",
+            container_name
+        ));
+    }
+
+    let run_output = std::process::Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--name",
+            container_name,
+            "-p",
+            "5432:5432",
+            "-e",
+            "POSTGRES_DB=liquidclaw",
+            "-e",
+            "POSTGRES_USER=liquidclaw",
+            "-e",
+            "POSTGRES_PASSWORD=liquidclaw",
+            "pgvector/pgvector:pg16",
+        ])
+        .output()
+        .map_err(|e| format!("failed to execute docker run: {}", e))?;
+    if !run_output.status.success() {
+        return Err(command_output_error("docker run postgres", &run_output));
+    }
+
+    Ok(format!(
+        "Started Docker container '{}' (pgvector/pgvector:pg16)",
+        container_name
+    ))
+}
+
+#[cfg(feature = "postgres")]
+fn find_compose_file_for_wizard() -> Option<std::path::PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    loop {
+        let candidate = dir.join("docker-compose.yml");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+#[cfg(feature = "postgres")]
+fn command_output_error(command: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !stderr.is_empty() {
+        format!("{} failed: {}", command, stderr)
+    } else if !stdout.is_empty() {
+        format!("{} failed: {}", command, stdout)
+    } else {
+        format!("{} failed with status {}", command, output.status)
+    }
 }
 
 /// Capitalize the first letter of a string.

@@ -94,8 +94,12 @@ Both features compiled?
 **PostgreSQL path** (`step_database_postgres`):
 1. Check `DATABASE_URL` from env or settings
 2. Test connection (creates `deadpool_postgres::Pool`)
-3. Optionally run refinery migrations
-4. Store pool in `self.db_pool`
+3. If connection is unavailable, offer local Docker bootstrap:
+   - Run `docker compose up -d postgres` when `docker-compose.yml` is discoverable
+   - Fallback to a managed `liquidclaw-postgres` container when compose file is absent
+   - Wait for readiness, then use `postgres://liquidclaw:liquidclaw@localhost:5432/liquidclaw`
+4. Optionally run refinery migrations (manual URL path) or run migrations automatically (Docker bootstrap path)
+5. Store pool in `self.db_pool`
 
 **libSQL path** (`step_database_libsql`):
 1. Offer local path (default: `~/.liquidclaw/liquidclaw.db`)
@@ -107,6 +111,9 @@ Both features compiled?
 **Invariant:** After Step 1, exactly one of `self.db_pool` or
 `self.db_backend` is `Some`. This is required for settings persistence
 in `save_and_summarize()`.
+
+After Step 1, the wizard hydrates existing DB-backed settings (if present)
+before Step 2 so all "Keep current ..." prompts reflect persisted values.
 
 ---
 

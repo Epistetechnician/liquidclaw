@@ -129,6 +129,11 @@ flowchart TB
 - Added `liquidclaw bootstrap-eigencloud` command to generate/update `.env.ecloud` with validated verification and gateway defaults.
 - Added native binary resolution strategy for npm users (cached binary, PATH, release download, cargo fallback).
 
+## Onboarding reliability updates (2026-02-20)
+
+- Step 1 (PostgreSQL) now offers local Docker bootstrap when no reachable database is available, including readiness wait and automatic default local URL wiring.
+- After database selection, the wizard now hydrates existing settings from the active database before rendering "Keep current ..." prompts.
+
 ## Ongoing implementation PRD
 
 Active execution planning and scope control now live in:
