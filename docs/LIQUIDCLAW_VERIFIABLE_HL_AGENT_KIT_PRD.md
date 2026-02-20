@@ -1,7 +1,7 @@
 # LiquidClaw Verifiable Hyperliquid Agent Kit PRD
 
 Status: Active (living document)  
-Last updated: 2026-02-19
+Last updated: 2026-02-20
 
 Execution checklist:
 - `docs/LIQUIDCLAW_E2E_TODO_PRD.md`
@@ -100,6 +100,10 @@ HyperClaw:
 - `npm run check`
 - `npm run preflight:mainnet`
 
+Gate execution status (2026-02-20):
+- LiquidClaw verification path runs through compile, clippy, and tests successfully; rebrand sweep currently fails on intentional `IronClaw` references in documentation.
+- HyperClaw quality gates (`clean:cache`, `install`, `lint`, `check`) pass; `preflight:mainnet` blocks until required mainnet env values are provisioned.
+
 ## 9. Acceptance Criteria
 
 1. Agent lifecycle: create, start, tick, and stop without orphaned runners.
@@ -118,10 +122,13 @@ HyperClaw:
 - [x] WS-2: Structured runtime stage/incident status rendering in REPL.
 - [x] MS-4: Intent/execution/verification bridge hardening (deterministic hash propagation, stage gating, lifecycle lookup semantics).
 - [ ] Hyperliquid-first onboarding prompts.
-- [ ] Signer/policy configuration gates for live execution.
+- [x] Signer/policy configuration gates for live execution.
 - [x] Verifiable action ledger and intent receipts as first-class runtime artifacts.
-- [ ] Hyperliquid-specific status/doctor checks.
-- [ ] Integration tests for market data, order intents, and verification chain.
+- [x] Hyperliquid-specific status/doctor checks.
+- [x] Integration tests for onboarding extensions, intent lifecycle, receipt generation, verification fallback, and status reporting.
+- [x] WS-9 deployment/rollback docs:
+  - `docs/PRODUCTION_DEMO_24H.md`
+  - `../hyperClaw/docs/PRODUCTION_RUNBOOK.md`
 
 ## 11. Operating Rule
 
