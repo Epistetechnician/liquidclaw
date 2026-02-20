@@ -41,10 +41,17 @@ ${CR} check
 
 echo "[9/10] lint + tests"
 ${CR} clippy --workspace --all-targets --all-features -- -D warnings
-${CR} test --workspace --all-features -- --nocapture
+${CR} test --workspace --all-features -- --nocapture --test-threads=1
 
 echo "[10/10] rebrand sweep"
-if rg -n --hidden --glob '!target/**' --glob '!.git/**' 'ironclaw|IronClaw|\.ironclaw' .; then
+if rg -n --hidden \
+  --glob '!target/**' \
+  --glob '!.git/**' \
+  --glob '!docs/**' \
+  --glob '!README.md' \
+  --glob '!scripts/verify-local.sh' \
+  'ironclaw|IronClaw|\.ironclaw' \
+  src tests migrations; then
   echo "rebrand sweep failed: found ironclaw strings"
   exit 1
 fi

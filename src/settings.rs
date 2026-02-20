@@ -1906,7 +1906,10 @@ mod tests {
         assert_eq!(settings.copytrading.per_trade_notional_cap_usd, 750);
         assert_eq!(settings.copytrading.max_leverage, 2);
         assert_eq!(settings.copytrading.max_slippage_bps, 25);
-        assert_eq!(settings.copytrading.information_sharing_scope, "signals_only");
+        assert_eq!(
+            settings.copytrading.information_sharing_scope,
+            "signals_only"
+        );
     }
 
     #[test]

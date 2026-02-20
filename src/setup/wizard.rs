@@ -1849,10 +1849,7 @@ impl SetupWizard {
         let symbol_allowlist = parse_symbol_list(
             optional_input(
                 "Symbol allowlist (comma-separated, required)",
-                Some(&format!(
-                    "default: {}",
-                    current.symbol_allowlist.join(",")
-                )),
+                Some(&format!("default: {}", current.symbol_allowlist.join(","))),
             )
             .map_err(SetupError::Io)?
             .as_deref(),
@@ -1863,10 +1860,7 @@ impl SetupWizard {
         let symbol_denylist = parse_symbol_list(
             optional_input(
                 "Symbol denylist (comma-separated, optional)",
-                Some(&format!(
-                    "default: {}",
-                    current.symbol_denylist.join(",")
-                )),
+                Some(&format!("default: {}", current.symbol_denylist.join(","))),
             )
             .map_err(SetupError::Io)?
             .as_deref(),
@@ -1925,10 +1919,7 @@ impl SetupWizard {
 
         print_success(&format!(
             "Copytrading profile set (allocation={} USD, per_trade_cap={} USD, leverage={}x, sharing={})",
-            max_allocation_usd,
-            per_trade_notional_cap_usd,
-            max_leverage,
-            information_sharing_scope
+            max_allocation_usd, per_trade_notional_cap_usd, max_leverage, information_sharing_scope
         ));
         Ok(())
     }

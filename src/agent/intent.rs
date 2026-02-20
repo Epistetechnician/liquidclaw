@@ -96,10 +96,18 @@ impl CopyTradingInitializationProfile {
         if self.max_slippage_bps == 0 {
             return Err(ArtifactValidationError::InvalidValue("max_slippage_bps"));
         }
-        if self.symbol_allowlist.iter().any(|symbol| symbol.trim().is_empty()) {
+        if self
+            .symbol_allowlist
+            .iter()
+            .any(|symbol| symbol.trim().is_empty())
+        {
             return Err(ArtifactValidationError::EmptyField("symbol_allowlist"));
         }
-        if self.symbol_denylist.iter().any(|symbol| symbol.trim().is_empty()) {
+        if self
+            .symbol_denylist
+            .iter()
+            .any(|symbol| symbol.trim().is_empty())
+        {
             return Err(ArtifactValidationError::EmptyField("symbol_denylist"));
         }
         Ok(())
@@ -287,7 +295,9 @@ impl A2aPolicyNegotiationContract {
             return Err(ArtifactValidationError::EmptyField("source_agent_id"));
         }
         if self.natural_language_policy.trim().is_empty() {
-            return Err(ArtifactValidationError::EmptyField("natural_language_policy"));
+            return Err(ArtifactValidationError::EmptyField(
+                "natural_language_policy",
+            ));
         }
         validate_hash("compiled_policy_hash", &self.compiled_policy_hash)?;
         self.negotiated_profile.validate()?;
@@ -313,7 +323,9 @@ pub struct A2aExecutionIntentContract {
 impl A2aExecutionIntentContract {
     pub fn validate(&self) -> Result<(), ArtifactValidationError> {
         if self.execution_intent_id.is_nil() {
-            return Err(ArtifactValidationError::NilIdentifier("execution_intent_id"));
+            return Err(ArtifactValidationError::NilIdentifier(
+                "execution_intent_id",
+            ));
         }
         if self.intent_id.is_nil() {
             return Err(ArtifactValidationError::NilIdentifier("intent_id"));
@@ -323,10 +335,14 @@ impl A2aExecutionIntentContract {
         validate_hash("profile_hash", &self.profile_hash)?;
         validate_hash("wallet_attestation_hash", &self.wallet_attestation_hash)?;
         if self.expected_notional <= Decimal::ZERO {
-            return Err(ArtifactValidationError::NonPositiveNumber("expected_notional"));
+            return Err(ArtifactValidationError::NonPositiveNumber(
+                "expected_notional",
+            ));
         }
         if self.expected_leverage <= Decimal::ZERO {
-            return Err(ArtifactValidationError::NonPositiveNumber("expected_leverage"));
+            return Err(ArtifactValidationError::NonPositiveNumber(
+                "expected_leverage",
+            ));
         }
         Ok(())
     }
@@ -703,7 +719,8 @@ impl IntentAuditRecord {
         self.settlement_id = settlement.map(|record| record.settlement_id);
         self.settlement_hash = settlement_hash.clone();
         self.provider_attributions = provider_attributions;
-        self.mirrored_pnl_usd = settlement.map(|record| record.total_pnl_usd.normalize().to_string());
+        self.mirrored_pnl_usd =
+            settlement.map(|record| record.total_pnl_usd.normalize().to_string());
         self.revenue_share_fee_usd =
             settlement.map(|record| record.total_fee_usd.normalize().to_string());
 

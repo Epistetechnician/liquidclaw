@@ -774,15 +774,14 @@ impl Agent {
 
                 let policy = args.join(" ");
                 let profile = self.load_copytrading_profile_for_user(user_id).await;
-                let compiled = compile_copytrade_policy(&policy, &profile)
-                    .map_err(|e| {
-                        Error::Config(ConfigError::InvalidValue {
-                            key: "copytrading.policy".to_string(),
-                            message: e.to_string(),
-                        })
-                    })?;
-                let rendered = serde_json::to_string_pretty(&compiled)
-                    .unwrap_or_else(|_| "{}".to_string());
+                let compiled = compile_copytrade_policy(&policy, &profile).map_err(|e| {
+                    Error::Config(ConfigError::InvalidValue {
+                        key: "copytrading.policy".to_string(),
+                        message: e.to_string(),
+                    })
+                })?;
+                let rendered =
+                    serde_json::to_string_pretty(&compiled).unwrap_or_else(|_| "{}".to_string());
                 Ok(SubmissionResult::response(format!(
                     "Compiled copytrading policy:\n{}",
                     rendered

@@ -70,7 +70,8 @@ pub trait SecretsStore: Send + Sync {
         credential_ref: &VerificationJobCredentialRef,
     ) -> Result<DecryptedSecret, SecretError> {
         credential_ref.validate()?;
-        self.get_decrypted(user_id, &credential_ref.secret_name).await
+        self.get_decrypted(user_id, &credential_ref.secret_name)
+            .await
     }
 }
 

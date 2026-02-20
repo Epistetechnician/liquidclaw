@@ -111,8 +111,10 @@ pub fn compile_copytrade_policy(
     let enforce_symbol_allowlist = !normalized.contains("allow any symbol");
     let enforce_symbol_denylist = !normalized.contains("ignore denylist");
 
-    let max_notional_override =
-        extract_decimal(r"(?:max|cap)\s+(?:trade\s+)?notional\s+\$?([0-9]+(?:\.[0-9]+)?)", &normalized);
+    let max_notional_override = extract_decimal(
+        r"(?:max|cap)\s+(?:trade\s+)?notional\s+\$?([0-9]+(?:\.[0-9]+)?)",
+        &normalized,
+    );
     let max_leverage_override =
         extract_decimal(r"(?:max\s+)?leverage\s+([0-9]+(?:\.[0-9]+)?)x", &normalized);
     let max_slippage_override =
@@ -128,8 +130,10 @@ pub fn compile_copytrade_policy(
         .unwrap_or(profile.max_slippage_bps)
         .min(profile.max_slippage_bps);
 
-    let profile_allows_sharing =
-        !matches!(profile.information_sharing_scope, InformationSharingScope::None);
+    let profile_allows_sharing = !matches!(
+        profile.information_sharing_scope,
+        InformationSharingScope::None
+    );
     let allow_information_sharing =
         profile_allows_sharing && !normalized.contains("disable sharing");
 
@@ -144,9 +148,8 @@ pub fn compile_copytrade_policy(
         max_slippage_bps,
         allow_information_sharing,
     };
-    let policy_hash = deterministic_hash(&seed).map_err(|_| {
-        ArtifactValidationError::InvalidValue("natural_language_policy")
-    })?;
+    let policy_hash = deterministic_hash(&seed)
+        .map_err(|_| ArtifactValidationError::InvalidValue("natural_language_policy"))?;
 
     Ok(CompiledCopyTradePolicy {
         normalized_policy: normalized,
