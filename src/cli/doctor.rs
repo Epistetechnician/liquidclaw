@@ -17,14 +17,17 @@ pub enum DoctorSubcommand {
 }
 
 /// Run diagnostic checks and print results.
-pub async fn run_doctor_command(command: Option<DoctorSubcommand>) -> anyhow::Result<()> {
+pub async fn run_doctor_command(
+    command: Option<DoctorSubcommand>,
+    strict: bool,
+) -> anyhow::Result<()> {
     match command {
-        Some(DoctorSubcommand::Startup) => run_startup_checks().await,
-        None => run_full_doctor().await,
+        Some(DoctorSubcommand::Startup) => run_startup_checks(strict).await,
+        None => run_full_doctor(strict).await,
     }
 }
 
-async fn run_full_doctor() -> anyhow::Result<()> {
+async fn run_full_doctor(strict: bool) -> anyhow::Result<()> {
     println!("LiquidClaw Doctor");
     println!("===============\n");
 
@@ -134,12 +137,15 @@ async fn run_full_doctor() -> anyhow::Result<()> {
 
     if failed > 0 {
         println!("\n  Some checks failed. This is normal if you don't use those features.");
+        if strict {
+            anyhow::bail!("doctor strict mode failed with {failed} check(s)");
+        }
     }
 
     Ok(())
 }
 
-async fn run_startup_checks() -> anyhow::Result<()> {
+async fn run_startup_checks(strict: bool) -> anyhow::Result<()> {
     println!("LiquidClaw Doctor (startup)");
     println!("===========================\n");
 
@@ -179,6 +185,9 @@ async fn run_startup_checks() -> anyhow::Result<()> {
 
     if failed > 0 {
         println!("\n  Startup preflight failed. Fix the listed checks before booting runtime.");
+        if strict {
+            anyhow::bail!("doctor startup strict mode failed with {failed} check(s)");
+        }
     }
 
     Ok(())
@@ -642,6 +651,23 @@ fn redact_url_for_display(raw: &str) -> String {
 }
 
 async fn check_nearai_session() -> CheckResult {
+    let selected_backend = std::env::var("LLM_BACKEND")
+        .ok()
+        .and_then(|raw| crate::settings::normalize_llm_backend(&raw))
+        .or_else(|| {
+            load_settings_for_doctor()
+                .ok()
+                .and_then(|settings| settings.llm_backend)
+                .and_then(|raw| crate::settings::normalize_llm_backend(&raw))
+        })
+        .unwrap_or_else(|| "nearai".to_string());
+
+    if selected_backend != "nearai" {
+        return CheckResult::Skip(format!(
+            "LLM backend is {selected_backend}; NEAR AI session not required"
+        ));
+    }
+
     // Check if session file exists
     let session_path = crate::llm::session::default_session_path();
     if !session_path.exists() {

@@ -110,6 +110,9 @@ pub enum Command {
     Doctor {
         #[command(subcommand)]
         command: Option<DoctorSubcommand>,
+        /// Exit non-zero when any doctor check fails.
+        #[arg(long)]
+        strict: bool,
     },
 
     /// Show system health and diagnostics

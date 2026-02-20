@@ -319,14 +319,14 @@ async fn main() -> anyhow::Result<()> {
 
             return run_service_command(service_cmd);
         }
-        Some(Command::Doctor { command }) => {
+        Some(Command::Doctor { command, strict }) => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
                 )
                 .init();
 
-            return liquidclaw::cli::run_doctor_command(command.clone()).await;
+            return liquidclaw::cli::run_doctor_command(command.clone(), *strict).await;
         }
         Some(Command::Status) => {
             tracing_subscriber::fmt()
@@ -1589,12 +1589,16 @@ fn check_onboard_needed() -> Option<&'static str> {
         return Some("Database not configured");
     }
 
-    // First run (onboarding never completed and no session).
-    // Reads NEARAI_API_KEY env var directly because this function runs
-    // before Config is loaded -- Config::from_env() may fail without a
-    // database URL, which is what triggers onboarding in the first place.
-    if std::env::var("NEARAI_API_KEY").is_err() {
-        let settings = liquidclaw::settings::Settings::load();
+    // First run detection and provider-specific auth requirements.
+    // For non-NEAR backends, onboarding should not require a NEAR AI session.
+    let settings = liquidclaw::settings::Settings::load();
+    let selected_backend = std::env::var("LLM_BACKEND")
+        .ok()
+        .or_else(|| settings.llm_backend.clone())
+        .and_then(|raw| liquidclaw::settings::normalize_llm_backend(&raw))
+        .unwrap_or_else(|| "nearai".to_string());
+
+    if selected_backend == "nearai" && std::env::var("NEARAI_API_KEY").is_err() {
         let session_path = liquidclaw::llm::session::default_session_path();
         if !settings.onboard_completed && !session_path.exists() {
             return Some("First run");

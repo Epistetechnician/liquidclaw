@@ -468,6 +468,14 @@ cargo test --workspace --all-features -- --nocapture
 
 This script validates toolchain, formatting, compile, lint, tests, and rebrand sweep.
 
+### Eigen Cloud E2E foundation preflight
+
+```bash
+./scripts/verify-ecloud-foundation.sh .env.ecloud
+```
+
+This script enforces deployment-critical env requirements and runs strict doctor checks.
+
 ### Build all bundled artifacts
 
 ```bash

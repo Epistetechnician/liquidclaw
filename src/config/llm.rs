@@ -267,28 +267,20 @@ impl LlmConfig {
 
         // Resolve provider-specific configs based on backend
         let openai = if backend == LlmBackend::OpenAi {
-            let api_key = optional_env("OPENAI_API_KEY")?
-                .map(SecretString::from)
-                .ok_or_else(|| ConfigError::MissingRequired {
-                    key: "OPENAI_API_KEY".to_string(),
-                    hint: "Set OPENAI_API_KEY when LLM_BACKEND=openai".to_string(),
-                })?;
+            // API key may be injected later from encrypted secrets after DB init.
+            let api_key = optional_env("OPENAI_API_KEY")?.map(SecretString::from);
             let model = optional_env("OPENAI_MODEL")?.unwrap_or_else(|| "gpt-4o".to_string());
-            Some(OpenAiDirectConfig { api_key, model })
+            api_key.map(|api_key| OpenAiDirectConfig { api_key, model })
         } else {
             None
         };
 
         let anthropic = if backend == LlmBackend::Anthropic {
-            let api_key = optional_env("ANTHROPIC_API_KEY")?
-                .map(SecretString::from)
-                .ok_or_else(|| ConfigError::MissingRequired {
-                    key: "ANTHROPIC_API_KEY".to_string(),
-                    hint: "Set ANTHROPIC_API_KEY when LLM_BACKEND=anthropic".to_string(),
-                })?;
+            // API key may be injected later from encrypted secrets after DB init.
+            let api_key = optional_env("ANTHROPIC_API_KEY")?.map(SecretString::from);
             let model = optional_env("ANTHROPIC_MODEL")?
                 .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
-            Some(AnthropicDirectConfig { api_key, model })
+            api_key.map(|api_key| AnthropicDirectConfig { api_key, model })
         } else {
             None
         };
