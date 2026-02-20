@@ -178,8 +178,9 @@ async function connectWalletAndPrivy() {
   if (!/^0x[a-fA-F0-9]{40}$/.test(walletAddress)) {
     throw new Error("Wallet provider returned an invalid EVM address.");
   }
+  const normalizedChainId = await ensureExpectedChain(state.ethereumProvider, chainId);
   state.walletAddress = walletAddress;
-  state.chainId = String(chainId || "");
+  state.chainId = String(normalizedChainId || "");
   el.walletAddress.value = state.walletAddress;
   el.walletChainId.value = state.chainId;
   syncWalletLinkedInputs(true);
@@ -240,7 +241,7 @@ async function authenticateWithPrivySiwe() {
     throw new Error("Privy SIWE authentication failed.");
   }
 
-  hydratePrivyState(user, privy);
+  await hydratePrivyState(user, privy);
 }
 
 async function hydratePrivyState(user, privy) {
@@ -756,6 +757,65 @@ function parseChainId(value) {
   }
   const parsed = parseInt(v, 10);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function ensureExpectedChain(provider, currentChainId) {
+  const required = requiredChainIdForHost(window.location.hostname);
+  if (!required) {
+    return String(currentChainId || "");
+  }
+  const parsedCurrent = parseChainId(currentChainId);
+  if (parsedCurrent === required) {
+    return String(currentChainId || "");
+  }
+  await switchChain(provider, required);
+  const switched = await provider.request({ method: "eth_chainId" });
+  const parsedSwitched = parseChainId(switched);
+  if (parsedSwitched !== required) {
+    throw new Error(
+      "Wallet must be connected to chain " +
+        String(required) +
+        " for this gateway."
+    );
+  }
+  return String(switched || "");
+}
+
+function requiredChainIdForHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  if (host.includes("verify-sepolia")) {
+    return 11155111;
+  }
+  return null;
+}
+
+async function switchChain(provider, chainId) {
+  const hexChainId = "0x" + Number(chainId).toString(16);
+  try {
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: hexChainId }],
+    });
+    return;
+  } catch (err) {
+    const code = Number(err && err.code);
+    if (code !== 4902 || chainId !== 11155111) {
+      throw err;
+    }
+  }
+
+  await provider.request({
+    method: "wallet_addEthereumChain",
+    params: [
+      {
+        chainId: "0xaa36a7",
+        chainName: "Sepolia",
+        nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: ["https://rpc.sepolia.org"],
+        blockExplorerUrls: ["https://sepolia.etherscan.io"],
+      },
+    ],
+  });
 }
 
 async function fetchJson(url, options) {

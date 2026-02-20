@@ -168,3 +168,18 @@ Additional enforcement:
 
 - If `custody_mode` is `user_wallet` or `dual_mode`, `user_wallet_address` must match the connected wallet.
 - `GATEWAY_FRONTDOOR_REQUIRE_PRIVY=true` requires `GATEWAY_FRONTDOOR_PRIVY_APP_ID` to be set; otherwise launch is blocked.
+
+## SIWE Compatibility Notes
+
+Frontdoor SIWE auth now uses defensive client-side retries to reduce wallet/provider incompatibilities:
+
+- Resolves SIWE domain from `window.location.hostname` (fallback `window.location.host`).
+- Tries wallet descriptors with both `eip155:<chainId>` and numeric `<chainId>` formats.
+- Signs with `personal_sign` using UTF-8 hex payload first, then plain text fallback.
+- Clears stale Privy sessions before re-auth when the active Privy user does not own the connected wallet.
+
+If users still see `Invalid SIWE message and/or signature`, verify:
+
+- Privy app allowlist includes the exact gateway domain in use.
+- The connected wallet account matches the expected signer account.
+- Browser wallet extension is not rewriting/transforming SIWE messages.
