@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use base64::Engine;
 use chrono::{DateTime, Utc};
+use k256::ecdsa::{RecoveryId, Signature as EcdsaSignature, VerifyingKey};
 use rand::{Rng, distributions::Alphanumeric};
+use sha3::{Digest, Keccak256};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 use url::Url;
@@ -261,6 +263,7 @@ impl FrontdoorService {
             if !message_matches(&req.message, &session.message) {
                 return Err("signed message does not match challenge".to_string());
             }
+            verify_wallet_signature(&req.message, &req.signature, &wallet)?;
 
             session.config = Some(req.config.clone());
             session.privy_identity_token = req.privy_identity_token.clone();
@@ -704,6 +707,115 @@ fn is_signature_like(signature: &str) -> bool {
     hex.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+fn verify_wallet_signature(
+    message: &str,
+    signature_hex: &str,
+    expected_wallet: &str,
+) -> Result<(), String> {
+    let signature_bytes = decode_hex_prefixed(signature_hex)?;
+    if signature_bytes.len() != 65 {
+        return Err("signature must decode to 65 bytes".to_string());
+    }
+
+    let sig = EcdsaSignature::try_from(&signature_bytes[..64])
+        .map_err(|e| format!("invalid ECDSA signature bytes: {e}"))?;
+    let recovery_id = normalize_recovery_id(signature_bytes[64])?;
+    let prehash = eip191_personal_sign_hash(message);
+    let verifying_key = VerifyingKey::recover_from_prehash(&prehash, &sig, recovery_id)
+        .map_err(|e| format!("failed recovering signer from signature: {e}"))?;
+    let recovered_wallet = ethereum_address_from_verifying_key(&verifying_key)?;
+    let expected = normalize_wallet_address(expected_wallet)
+        .ok_or_else(|| "wallet_address must be a valid EVM address".to_string())?;
+    if recovered_wallet != expected {
+        return Err("signature does not match wallet_address".to_string());
+    }
+    Ok(())
+}
+
+fn normalize_recovery_id(raw: u8) -> Result<RecoveryId, String> {
+    let id = match raw {
+        27 | 28 => raw - 27,
+        0 | 1 => raw,
+        _ => return Err("signature recovery id must be 0/1 or 27/28".to_string()),
+    };
+    RecoveryId::try_from(id).map_err(|_| "signature recovery id is invalid".to_string())
+}
+
+fn eip191_personal_sign_hash(message: &str) -> [u8; 32] {
+    let bytes = message.as_bytes();
+    let prefix = format!("\x19Ethereum Signed Message:\n{}", bytes.len());
+    let mut hasher = Keccak256::new();
+    hasher.update(prefix.as_bytes());
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn ethereum_address_from_verifying_key(key: &VerifyingKey) -> Result<String, String> {
+    let encoded = key.to_encoded_point(false);
+    let pubkey = encoded.as_bytes();
+    if pubkey.len() != 65 || pubkey[0] != 0x04 {
+        return Err("unexpected recovered public key format".to_string());
+    }
+
+    let mut hasher = Keccak256::new();
+    hasher.update(&pubkey[1..]);
+    let digest = hasher.finalize();
+    let address = &digest[12..];
+    Ok(format!("0x{}", encode_hex_lower(address)))
+}
+
+fn decode_hex_prefixed(value: &str) -> Result<Vec<u8>, String> {
+    let trimmed = value.trim();
+    if !trimmed.starts_with("0x") {
+        return Err("hex string must be 0x-prefixed".to_string());
+    }
+    let hex = &trimmed[2..];
+    if hex.is_empty() {
+        return Err("hex string is empty".to_string());
+    }
+    if hex.len() % 2 != 0 {
+        return Err("hex string must have an even number of characters".to_string());
+    }
+
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let bytes = hex.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = decode_hex_nibble(pair[0]).ok_or_else(|| "invalid hex character".to_string())?;
+        let lo = decode_hex_nibble(pair[1]).ok_or_else(|| "invalid hex character".to_string())?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(nibble_to_hex(b >> 4));
+        out.push(nibble_to_hex(b & 0x0f));
+    }
+    out
+}
+
+fn nibble_to_hex(nibble: u8) -> char {
+    match nibble {
+        0..=9 => (b'0' + nibble) as char,
+        10..=15 => (b'a' + (nibble - 10)) as char,
+        _ => '0',
+    }
+}
+
 fn normalize_wallet_address(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if !trimmed.starts_with("0x") || trimmed.len() != 42 {
@@ -1002,6 +1114,26 @@ mod tests {
         assert!(!is_signature_like("0xabc"));
         assert!(!is_signature_like("abc"));
         assert!(!is_signature_like(&format!("0x{}", "z".repeat(130))));
+    }
+
+    #[test]
+    fn verifies_wallet_signature_recovery() {
+        // Deterministic vector from cast:
+        // cast wallet address --private-key <foundry-default-key>
+        // cast wallet sign --private-key <foundry-default-key> "LiquidClaw test message"
+        let wallet = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+        let message = "LiquidClaw test message";
+        let signature = "0x1afd87e1480898e843af7433b5f928a7d2266a038dd8c89091f94058dd16bfd428ba85efa17be3df378de2a1aa5df7696e78a7ed916c8f25aecf2115b7a91f1c1b";
+
+        verify_wallet_signature(message, signature, wallet).expect("signature should verify");
+        assert!(
+            verify_wallet_signature(
+                message,
+                signature,
+                "0x0000000000000000000000000000000000000001"
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
 COPY migrations/ migrations/
 COPY wit/ wit/
+COPY benchmarks/ benchmarks/
 
 RUN cargo build --release --bin liquidclaw
 
