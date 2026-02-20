@@ -1,6 +1,6 @@
 {
   "name": "liquidclaw",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "LiquidClaw SDK and CLI launcher with local EigenCloud onboarding",
   "type": "module",
   "bin": {

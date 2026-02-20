@@ -29,7 +29,7 @@ function nativeBinaryPath() {
 
 function packageVersion() {
   // npm sets this automatically during scripts and package execution.
-  return process.env.npm_package_version || "0.5.0";
+  return process.env.npm_package_version || "0.5.1";
 }
 
 function releaseBaseUrl() {

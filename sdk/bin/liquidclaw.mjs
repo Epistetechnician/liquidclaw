@@ -8,7 +8,7 @@ import { ensureBinary, runNative } from "../lib/binary.mjs";
 import { bootstrapEigenCloud } from "../lib/eigencloud.mjs";
 import { buildCommandEnv, maskSecret } from "../lib/env-file.mjs";
 
-const WRAPPER_VERSION = process.env.npm_package_version || "0.5.0";
+const WRAPPER_VERSION = process.env.npm_package_version || "0.5.1";
 
 function printHelp() {
   console.log(`LiquidClaw npm SDK (${WRAPPER_VERSION})
