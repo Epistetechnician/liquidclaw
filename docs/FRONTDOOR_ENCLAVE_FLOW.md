@@ -72,6 +72,12 @@ Template placeholders:
 - `{config_json}`
 - `{config_b64}`
 
+Placeholder substitution hardening:
+
+- Placeholders are rendered as environment variable references before execution.
+- Runtime values are injected via process env (not raw string interpolation) to prevent shell command injection from user-supplied config fields.
+- Keep placeholders quoted in command templates when values may contain whitespace.
+
 Example:
 
 ```bash
@@ -87,6 +93,7 @@ The bundled provisioner script also:
 - Forces wallet association by defaulting `wallet_vault_policy.user_wallet_address` to the connected wallet when not explicitly set.
 - Applies verification-backend overrides (`verification_backend.*`) for each spawned enclave.
 - Waits for instance health, then imports full settings (including copytrading + verification policy) via `/api/settings/import`.
+- Returns the gateway token in the URL fragment (`#token=...`) instead of query string to reduce token leakage in request logs/referrers.
 
 ### Static Fallback URL
 
@@ -168,6 +175,7 @@ Additional enforcement:
 
 - If `custody_mode` is `user_wallet` or `dual_mode`, `user_wallet_address` must match the connected wallet.
 - `GATEWAY_FRONTDOOR_REQUIRE_PRIVY=true` requires `GATEWAY_FRONTDOOR_PRIVY_APP_ID` to be set; otherwise launch is blocked.
+- `POST /api/frontdoor/verify` cryptographically recovers signer address from the EIP-191 signed challenge and rejects mismatches.
 
 ## SIWE Compatibility Notes
 

@@ -34,6 +34,7 @@ function authenticate() {
       // Strip token from URL so it's not visible in the address bar
       const cleaned = new URL(window.location);
       cleaned.searchParams.delete('token');
+      cleaned.hash = '';
       window.history.replaceState({}, '', cleaned.pathname + cleaned.search);
       connectSSE();
       connectLogSSE();
@@ -60,7 +61,7 @@ document.getElementById('token-input').addEventListener('keydown', (e) => {
 // Auto-authenticate from URL param or saved session
 (function autoAuth() {
   const params = new URLSearchParams(window.location.search);
-  const urlToken = params.get('token');
+  const urlToken = params.get('token') || tokenFromHash();
   if (urlToken) {
     document.getElementById('token-input').value = urlToken;
     authenticate();
@@ -76,6 +77,17 @@ document.getElementById('token-input').addEventListener('keydown', (e) => {
     authenticate();
   }
 })();
+
+function tokenFromHash() {
+  const rawHash = String(window.location.hash || '');
+  if (!rawHash) return null;
+  const body = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  if (!body) return null;
+  const query = body.includes('?') ? body.slice(body.indexOf('?') + 1) : body;
+  const params = new URLSearchParams(query);
+  const tokenFromFragment = params.get('token');
+  return tokenFromFragment && tokenFromFragment.trim() ? tokenFromFragment.trim() : null;
+}
 
 // --- API helper ---
 

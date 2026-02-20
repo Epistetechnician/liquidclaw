@@ -239,7 +239,8 @@ fi
 instance_url="http://${instance_ip}:${instance_port}/gateway"
 if [[ -n "$gateway_auth_key" ]]; then
   encoded_gateway_auth_key="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1] || ""));' "$gateway_auth_key")"
-  instance_url="${instance_url}?token=${encoded_gateway_auth_key}"
+  # Use URL fragment to avoid sending gateway auth token via HTTP request line/referrer.
+  instance_url="${instance_url}#token=${encoded_gateway_auth_key}"
 fi
 
 health_url="http://${instance_ip}:${instance_port}/api/health"
