@@ -49,6 +49,8 @@ pub enum DenyReason {
     EmptyAllowlist,
     /// URL scheme is not HTTPS.
     InsecureScheme(String),
+    /// URL scheme is not in the endpoint allowlist.
+    SchemeNotAllowed(String),
 }
 
 impl fmt::Display for DenyReason {
@@ -66,8 +68,98 @@ impl fmt::Display for DenyReason {
             DenyReason::InsecureScheme(scheme) => {
                 write!(f, "Insecure scheme: {} (only HTTPS allowed)", scheme)
             }
+            DenyReason::SchemeNotAllowed(scheme) => {
+                write!(f, "Scheme not allowed by endpoint policy: {}", scheme)
+            }
         }
     }
+}
+
+/// Explicit trading endpoint allowlist for Hyperliquid integration.
+#[allow(dead_code)]
+pub const TRADING_ENDPOINT_HOST_ALLOWLIST: &[&str] =
+    &["api.hyperliquid.xyz", "api.hyperliquid-testnet.xyz"];
+
+/// Explicit verification endpoint allowlist for EigenCloud integration.
+#[allow(dead_code)]
+pub const VERIFICATION_ENDPOINT_HOST_ALLOWLIST: &[&str] = &[
+    "verify.eigencloud.xyz",
+    "verify.eigencloud.example",
+    "localhost",
+    "127.0.0.1",
+];
+
+/// Check whether a concrete host matches an allowlist entry.
+///
+/// Supports exact host entries and wildcard suffix entries in the form `*.example.com`.
+#[allow(dead_code)]
+pub fn endpoint_host_matches(host: &str, allowlist_entry: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let entry = allowlist_entry.trim().to_ascii_lowercase();
+    if host.is_empty() || entry.is_empty() {
+        return false;
+    }
+
+    if let Some(suffix) = entry.strip_prefix("*.") {
+        if suffix.is_empty() || host == suffix {
+            return false;
+        }
+        host.ends_with(&format!(".{suffix}"))
+    } else {
+        host == entry
+    }
+}
+
+/// Check whether a concrete host is allowlisted by any entry.
+#[allow(dead_code)]
+pub fn endpoint_host_allowlisted(host: &str, allowlist: &[&str]) -> bool {
+    allowlist
+        .iter()
+        .any(|entry| endpoint_host_matches(host, entry))
+}
+
+/// Validate an external endpoint URL against explicit host and scheme allowlists.
+#[allow(dead_code)]
+pub fn validate_external_endpoint(
+    endpoint_url: &str,
+    host_allowlist: &[&str],
+    scheme_allowlist: &[&str],
+) -> Result<(), DenyReason> {
+    if host_allowlist.is_empty() {
+        return Err(DenyReason::EmptyAllowlist);
+    }
+
+    let parsed = url::Url::parse(endpoint_url)
+        .map_err(|e| DenyReason::InvalidUrl(format!("URL parse failed: {e}")))?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DenyReason::InvalidUrl(
+            "URL contains userinfo (@) which is not allowed".to_string(),
+        ));
+    }
+
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let scheme_allowed = scheme_allowlist
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed));
+    if !scheme_allowed {
+        return Err(DenyReason::SchemeNotAllowed(scheme));
+    }
+
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| DenyReason::InvalidUrl("Empty host".to_string()))?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_ascii_lowercase();
+
+    if !endpoint_host_allowlisted(&host, host_allowlist) {
+        return Err(DenyReason::HostNotAllowed(host));
+    }
+
+    Ok(())
 }
 
 /// Validates HTTP requests against an allowlist.
@@ -255,7 +347,10 @@ fn has_valid_percent_encoding(segment: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::tools::wasm::allowlist::{AllowlistValidator, DenyReason};
+    use crate::tools::wasm::allowlist::{
+        AllowlistValidator, DenyReason, endpoint_host_allowlisted, endpoint_host_matches,
+        validate_external_endpoint,
+    };
     use crate::tools::wasm::capabilities::EndpointPattern;
 
     fn validator_with_patterns() -> AllowlistValidator {
@@ -508,5 +603,77 @@ mod tests {
 
         let result = validator.validate("https://user:password@api.openai.com/v1/chat", "GET");
         assert!(!result.is_allowed());
+    }
+
+    #[test]
+    fn test_endpoint_host_matches_exact_and_wildcard() {
+        assert!(endpoint_host_matches(
+            "api.hyperliquid.xyz",
+            "api.hyperliquid.xyz"
+        ));
+        assert!(endpoint_host_matches(
+            "api.hyperliquid.xyz",
+            "*.hyperliquid.xyz"
+        ));
+        assert!(endpoint_host_matches(
+            "verify.mainnet.eigencloud.xyz",
+            "*.eigencloud.xyz"
+        ));
+        assert!(!endpoint_host_matches("eigencloud.xyz", "*.eigencloud.xyz"));
+    }
+
+    #[test]
+    fn test_endpoint_host_allowlisted() {
+        let allowlist = ["api.hyperliquid.xyz", "*.eigencloud.xyz"];
+        assert!(endpoint_host_allowlisted("api.hyperliquid.xyz", &allowlist));
+        assert!(endpoint_host_allowlisted(
+            "verify.eigencloud.xyz",
+            &allowlist
+        ));
+        assert!(!endpoint_host_allowlisted("evil.example", &allowlist));
+    }
+
+    #[test]
+    fn test_validate_external_endpoint_allows_expected_url() {
+        let allowlist = ["api.hyperliquid.xyz", "*.eigencloud.xyz"];
+        validate_external_endpoint(
+            "https://api.hyperliquid.xyz/v1/orders",
+            &allowlist,
+            &["https"],
+        )
+        .expect("endpoint should be allowed");
+    }
+
+    #[test]
+    fn test_validate_external_endpoint_rejects_scheme() {
+        let allowlist = ["api.hyperliquid.xyz"];
+        let err = validate_external_endpoint(
+            "http://api.hyperliquid.xyz/v1/orders",
+            &allowlist,
+            &["https"],
+        )
+        .unwrap_err();
+        assert!(matches!(err, DenyReason::SchemeNotAllowed(_)));
+    }
+
+    #[test]
+    fn test_validate_external_endpoint_rejects_userinfo() {
+        let allowlist = ["api.hyperliquid.xyz"];
+        let err = validate_external_endpoint(
+            "https://user:pass@api.hyperliquid.xyz/v1/orders",
+            &allowlist,
+            &["https"],
+        )
+        .unwrap_err();
+        assert!(matches!(err, DenyReason::InvalidUrl(_)));
+    }
+
+    #[test]
+    fn test_validate_external_endpoint_rejects_host() {
+        let allowlist = ["api.hyperliquid.xyz"];
+        let err =
+            validate_external_endpoint("https://evil.example/v1/orders", &allowlist, &["https"])
+                .unwrap_err();
+        assert!(matches!(err, DenyReason::HostNotAllowed(_)));
     }
 }

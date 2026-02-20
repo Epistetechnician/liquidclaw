@@ -373,6 +373,15 @@ fn default_hyperliquid_paper_live_policy() -> String {
     "paper_first".to_string()
 }
 
+const TRADING_ENDPOINT_HOST_ALLOWLIST: &[&str] =
+    &["api.hyperliquid.xyz", "api.hyperliquid-testnet.xyz"];
+const VERIFICATION_ENDPOINT_HOST_ALLOWLIST: &[&str] = &[
+    "verify.eigencloud.xyz",
+    "verify.eigencloud.example",
+    "localhost",
+    "127.0.0.1",
+];
+
 impl Default for HyperliquidRuntimeSettings {
     fn default() -> Self {
         Self {
@@ -927,6 +936,98 @@ impl Default for BuilderSettings {
     }
 }
 
+fn normalize_paper_live_policy(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "paper" | "paper_only" => Some("paper_only"),
+        "paper_first" => Some("paper_first"),
+        "live" | "live_allowed" => Some("live_allowed"),
+        _ => None,
+    }
+}
+
+fn endpoint_host_matches(host: &str, allowlist_entry: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let entry = allowlist_entry.trim().to_ascii_lowercase();
+    if host.is_empty() || entry.is_empty() {
+        return false;
+    }
+
+    if let Some(suffix) = entry.strip_prefix("*.") {
+        if suffix.is_empty() || host == suffix {
+            return false;
+        }
+        host.ends_with(&format!(".{suffix}"))
+    } else {
+        host == entry
+    }
+}
+
+fn endpoint_host_allowlisted(host: &str, host_allowlist: &[&str]) -> bool {
+    host_allowlist
+        .iter()
+        .any(|entry| endpoint_host_matches(host, entry))
+}
+
+fn validate_allowlisted_endpoint(
+    endpoint_url: &str,
+    host_allowlist: &[&str],
+    scheme_allowlist: &[&str],
+) -> Result<(), String> {
+    let parsed = url::Url::parse(endpoint_url).map_err(|e| format!("URL parse failed: {}", e))?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL contains userinfo (@), which is not allowed".to_string());
+    }
+
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let scheme_allowed = scheme_allowlist
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed));
+    if !scheme_allowed {
+        return Err(format!(
+            "scheme '{}' is not allowed (allowed: {})",
+            scheme,
+            scheme_allowlist.join(", ")
+        ));
+    }
+
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL is missing host".to_string())?
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+
+    if !endpoint_host_allowlisted(&host, host_allowlist) {
+        return Err(format!(
+            "host '{}' is not allowlisted (allowed: {})",
+            host,
+            host_allowlist.join(", ")
+        ));
+    }
+
+    Ok(())
+}
+
+fn decode_optional_setting_string(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return Ok(None);
+    }
+
+    if trimmed.starts_with('"') {
+        let parsed: String = serde_json::from_str(trimmed)
+            .map_err(|e| format!("invalid JSON string value '{}': {}", raw, e))?;
+        let parsed = parsed.trim().to_string();
+        if parsed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(parsed))
+        }
+    } else {
+        Ok(Some(trimmed.to_string()))
+    }
+}
+
 impl Settings {
     fn sanitize_llm_backend(&mut self) {
         let Some(raw) = self.llm_backend.clone() else {
@@ -1130,6 +1231,55 @@ impl Settings {
     ///
     /// Returns error if path is invalid or value cannot be parsed.
     pub fn set(&mut self, path: &str, value: &str) -> Result<(), String> {
+        if path == "hyperliquid_runtime.paper_live_policy" {
+            let normalized = normalize_paper_live_policy(value).ok_or_else(|| {
+                format!(
+                    "Invalid hyperliquid_runtime.paper_live_policy '{}'. Expected one of: paper_only, paper_first, live_allowed",
+                    value
+                )
+            })?;
+            self.hyperliquid_runtime.paper_live_policy = normalized.to_string();
+            return Ok(());
+        }
+
+        if path == "hyperliquid_runtime.api_base_url" {
+            let endpoint = decode_optional_setting_string(value)?;
+            if let Some(ref endpoint) = endpoint {
+                validate_allowlisted_endpoint(
+                    endpoint,
+                    TRADING_ENDPOINT_HOST_ALLOWLIST,
+                    &["https"],
+                )
+                .map_err(|e| format!("Invalid hyperliquid_runtime.api_base_url: {}", e))?;
+            }
+            self.hyperliquid_runtime.api_base_url = endpoint;
+            return Ok(());
+        }
+
+        if path == "hyperliquid_runtime.ws_url" {
+            let endpoint = decode_optional_setting_string(value)?;
+            if let Some(ref endpoint) = endpoint {
+                validate_allowlisted_endpoint(endpoint, TRADING_ENDPOINT_HOST_ALLOWLIST, &["wss"])
+                    .map_err(|e| format!("Invalid hyperliquid_runtime.ws_url: {}", e))?;
+            }
+            self.hyperliquid_runtime.ws_url = endpoint;
+            return Ok(());
+        }
+
+        if path == "verification_backend.eigencloud_endpoint" {
+            let endpoint = decode_optional_setting_string(value)?;
+            if let Some(ref endpoint) = endpoint {
+                validate_allowlisted_endpoint(
+                    endpoint,
+                    VERIFICATION_ENDPOINT_HOST_ALLOWLIST,
+                    &["https"],
+                )
+                .map_err(|e| format!("Invalid verification_backend.eigencloud_endpoint: {}", e))?;
+            }
+            self.verification_backend.eigencloud_endpoint = endpoint;
+            return Ok(());
+        }
+
         if path == "llm_backend" {
             let raw = value.trim();
             if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
@@ -1865,5 +2015,54 @@ mod tests {
         assert!(!settings.verification_backend.fallback_enabled);
         assert_eq!(settings.copytrading.per_trade_notional_cap_usd, 600);
         assert_eq!(settings.copytrading.information_sharing_scope, "full_audit");
+    }
+
+    #[test]
+    fn hyperliquid_policy_set_normalizes_alias() {
+        let mut settings = Settings::default();
+        settings
+            .set("hyperliquid_runtime.paper_live_policy", "live")
+            .unwrap();
+        assert_eq!(
+            settings.hyperliquid_runtime.paper_live_policy,
+            "live_allowed"
+        );
+    }
+
+    #[test]
+    fn hyperliquid_api_and_verification_endpoints_enforce_allowlists() {
+        let mut settings = Settings::default();
+        assert!(
+            settings
+                .set(
+                    "hyperliquid_runtime.api_base_url",
+                    "https://api.hyperliquid.xyz"
+                )
+                .is_ok()
+        );
+        assert!(
+            settings
+                .set(
+                    "verification_backend.eigencloud_endpoint",
+                    "https://verify.eigencloud.xyz/v1"
+                )
+                .is_ok()
+        );
+
+        let bad_api = settings
+            .set(
+                "hyperliquid_runtime.api_base_url",
+                "https://evil.example/trade",
+            )
+            .unwrap_err();
+        assert!(bad_api.contains("Invalid hyperliquid_runtime.api_base_url"));
+
+        let bad_verify = settings
+            .set(
+                "verification_backend.eigencloud_endpoint",
+                "https://evil.example/verify",
+            )
+            .unwrap_err();
+        assert!(bad_verify.contains("Invalid verification_backend.eigencloud_endpoint"));
     }
 }
