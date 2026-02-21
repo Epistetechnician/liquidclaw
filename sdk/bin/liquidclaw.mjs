@@ -33,6 +33,10 @@ Bootstrap options:
   --auth-token <token>             Token when auth scheme is bearer/api_key
   --gateway-host <host>            Gateway bind host (default: 0.0.0.0)
   --gateway-port <port>            Gateway port (default: 3000)
+  --llm-backend <backend>          LLM backend for env bootstrap (default: anthropic)
+  --anthropic-api-key <key>        MiniMax API key (Anthropic-compatible)
+  --anthropic-base-url <url>       Anthropic-compatible endpoint (default: api.minimax.io/anthropic)
+  --anthropic-model <id>           MiniMax model ID (default: MiniMax-M2.5)
   --network <mainnet|testnet>      Hyperliquid runtime network
   --frontdoor-require-privy        Enable Privy requirement in frontdoor
   --frontdoor-privy-app-id <id>    Privy app id for SIWE-auth frontdoor
@@ -201,6 +205,14 @@ async function resolveBootstrapConfig(flags, { interactive }) {
     authToken,
     gatewayHost: flagString(flags, "gateway-host", "0.0.0.0"),
     gatewayPort: flagString(flags, "gateway-port", "3000"),
+    llmBackend: flagString(flags, "llm-backend", "anthropic"),
+    anthropicApiKey: flagString(flags, "anthropic-api-key"),
+    anthropicBaseUrl: flagString(
+      flags,
+      "anthropic-base-url",
+      "https://api.minimax.io/anthropic",
+    ),
+    anthropicModel: flagString(flags, "anthropic-model", "MiniMax-M2.5"),
     network: flagString(flags, "network", "testnet"),
     frontdoorRequirePrivy: flagBool(flags, "frontdoor-require-privy", false),
     frontdoorPrivyAppId: flagString(flags, "frontdoor-privy-app-id"),

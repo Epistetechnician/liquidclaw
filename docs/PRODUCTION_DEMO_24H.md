@@ -19,6 +19,7 @@ Last updated: 2026-02-20
 
 Required parity between staging and production:
 
+- LLM backend + endpoint/model tuple (`LLM_BACKEND=anthropic`, `ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic`, approved `ANTHROPIC_MODEL`).
 - Hyperliquid network mode and API base URLs.
 - Wallet custody mode and vault policy limits.
 - Verification backend mode and fallback receipt-chain settings.
@@ -102,3 +103,20 @@ Steps:
 2. Confirm verification backend mode is expected (primary or fallback).
 3. Confirm vault policy and custody settings match approved snapshot.
 4. Resume agents in batches and monitor status surfaces for regressions.
+
+## 10. Release-Candidate Gate Runner
+
+Use a single command before each external demo or review run:
+
+```bash
+./scripts/release-demo-readiness.sh .env.ecloud
+```
+
+This command enforces lint/test/doctor parity across LiquidClaw and HyperClaw (when `../hyperClaw` exists) and blocks demo execution on any failed gate.
+As of `2026-02-21`, the remaining env gate failure is placeholder auth tokens in `.env.ecloud` (`GATEWAY_AUTH_TOKEN`, `EIGENCLOUD_AUTH_TOKEN`).
+
+## 11. Canonical Eigen Review Flow
+
+Use this playbook as the operational baseline, then execute the timed script in:
+
+- `docs/EIGEN_REVIEW_DEMO_RELEASE.md`

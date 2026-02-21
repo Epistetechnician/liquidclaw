@@ -138,6 +138,9 @@ flowchart TB
 ## Onboarding reliability updates (2026-02-20)
 
 - Step 1 (PostgreSQL) now offers local Docker bootstrap when no reachable database is available, including readiness wait and automatic default local URL wiring.
+- Runtime LLM config now respects Step 4 selected model for Anthropic and OpenAI when `ANTHROPIC_MODEL`/`OPENAI_MODEL` are unset.
+- Anthropic backend now supports optional `ANTHROPIC_BASE_URL`, enabling Anthropic-compatible providers like MiniMax.
+- Agent tool-call loop max iterations is now configurable via `AGENT_MAX_TOOL_ITERATIONS` (default 30, capped at 200).
 - After database selection, the wizard now hydrates existing settings from the active database before rendering "Keep current ..." prompts.
 
 ## Response formatting policy update (2026-02-20)
@@ -160,6 +163,50 @@ flowchart TB
 - `/positions`, `/vault`, and `/risk` now append live connector health state/details.
 - Added `/connectors` command for direct bridge/native connectivity diagnostics.
 
+## Attested vault strategy execution update (2026-02-20)
+
+- Added `/vault run` and `/vault execute` for deterministic, attested local strategy execution on Hyperliquid testnet defaults.
+- New vault run flow enforces:
+  - wallet attestation hash requirement
+  - policy/risk caps from wallet + copytrading settings
+  - immutable proof lineage seed generation
+- `/verify` now returns persisted intent/receipt/verification audit details (lookup by `latest`, UUID, or chain hash).
+- `/receipts` now lists real persisted audit receipts (`latest`, `all`, or `agent-id` selector).
+- Vault run now persists:
+  - intent audit record in DB
+  - workspace audit artifact (`audits/intents/<intent-id>.json`)
+  - workspace verification job artifact (`audits/verifications/<job-id>.json`)
+
+## Production MiniMax deployment profile update (2026-02-20)
+
+- Production env templates now default to Anthropic-compatible MiniMax routing:
+  - `LLM_BACKEND=anthropic`
+  - `ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic`
+  - `ANTHROPIC_MODEL=MiniMax-M2.5`
+- Added explicit supported model list in env templates:
+  - `MiniMax-M2.5`
+  - `MiniMax-M2.5-highspeed`
+  - `MiniMax-M2.1`
+  - `MiniMax-M2.1-highspeed`
+  - `MiniMax-M2`
+- Added `deploy/liquidclaw.service` so `deploy/setup.sh` can install the expected systemd unit without manual file renames.
+- `scripts/verify-ecloud-foundation.sh` now enforces MiniMax backend contract checks for anthropic deployments.
+
+## Funding and vault command activation update (2026-02-20)
+
+- `/funding` now executes bridge-backed workflows instead of placeholder text:
+  - `status`
+  - `provision <agent-id> <usd>`
+  - `fund <agent-id> <usd>`
+  - `agent-balance <agent-id>`
+  - `operator-balance`
+- `/vault` now supports bridge-backed mutation flows:
+  - `create <agent-id>` (opens vault social mode on agent config)
+  - `deposit <usd> [vault-address]`
+  - `withdraw <usd> [vault-address]`
+  - `set-address <0x...>`
+- Mutating funding/vault actions are testnet-gated by default and require explicit `--allow-mainnet` override when runtime network is mainnet.
+
 ## Ongoing implementation PRD
 
 Active execution planning and scope control now live in:
@@ -168,6 +215,21 @@ Active execution planning and scope control now live in:
 - `docs/LIQUIDCLAW_E2E_TODO_PRD.md`
 
 Treat that PRD as the authoritative implementation document for Hyperliquid-native and verifiability work.
+
+## Demo production release readiness update (2026-02-21)
+
+- Added deterministic gate runner for external demos:
+  - `scripts/release-demo-readiness.sh`
+- Added review dossier + timed execution flow for Eigen review:
+  - `docs/EIGEN_REVIEW_DEMO_RELEASE.md`
+- Validation snapshot for release candidate prep:
+  - `frontdoor-next`: `npm run lint` passed
+  - `sdk`: `npm run lint` passed
+  - `scripts/verify-local.sh` passed (full format/check/clippy/tests/rebrand sweep)
+  - Rust core tests summary: `1295 passed; 0 failed; 1 ignored`
+- Remaining release blocker from `scripts/release-demo-readiness.sh`:
+  - `.env.ecloud` contains placeholder values for `GATEWAY_AUTH_TOKEN` and `EIGENCLOUD_AUTH_TOKEN`
+  - Demo production promotion remains blocked until both are replaced
 
 ## Hyperliquid-native work to layer next
 

@@ -33,6 +33,8 @@ As of **2026-02-19**:
 - Remaining work is tracked in:
   - `docs/LIQUIDCLAW_E2E_TODO_PRD.md`
   - `docs/LIQUIDCLAW_VERIFIABLE_HL_AGENT_KIT_PRD.md`
+- Demo production release package for external reviewers is tracked in:
+  - `docs/EIGEN_REVIEW_DEMO_RELEASE.md`
 
 ## What LiquidClaw Is
 
@@ -267,8 +269,20 @@ Specified in `src/setup/README.md` with current 10-step flow:
 ### REPL
 
 - Always available unless disabled explicitly.
-- Includes crypto-focused command surface (`/positions`, `/exposure`, `/funding`, `/vault`, `/risk`, `/pause-agent`, `/resume-agent`, `/verify`, `/receipts`).
+- Includes crypto-focused command surface (`/positions`, `/exposure`, `/funding`, `/vault ...`, `/risk`, `/pause-agent`, `/resume-agent`, `/verify`, `/receipts`).
+- `/funding` supports bridge-backed testnet actions: `status`, `provision`, `fund`, `agent-balance`, `operator-balance`.
+- `/vault` supports:
+  - bridge-backed testnet actions: `status`, `create`, `deposit`, `withdraw`, `set-address`
+  - local attested strategy execution: `run` / `execute`
 - Includes typo-tolerant slash command suggestions and structured runtime stage rendering.
+
+Example attested strategy flow:
+
+```text
+/vault run BTC-USD buy 250 50000 --attestation <64-char-lowercase-hex>
+/verify latest
+/receipts all
+```
 
 ### Web Gateway
 
@@ -446,6 +460,11 @@ Verification backend:
 - `VERIFICATION_FALLBACK_SIGNING_KEY_ID`
 - `VERIFICATION_FALLBACK_CHAIN_PATH`
 - `VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS`
+
+HyperClaw bridge (required for `/funding` and mutating `/vault` actions):
+
+- `HYPERCLAW_BASE_URL` (or `HYPERCLAW_BRIDGE_URL`)
+- `HYPERCLAW_API_KEY` (or `MCP_API_KEY`)
 
 Use `.env.example` and `src/setup/README.md` as authoritative references for bootstrapping and semantics.
 

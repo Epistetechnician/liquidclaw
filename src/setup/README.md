@@ -178,7 +178,7 @@ env-var mode or skipped secrets.
 | Provider | Auth Method | Secret Name | Env Var |
 |----------|-------------|-------------|---------|
 | NEAR AI | Browser OAuth / session token | DB setting `nearai.session_token` (legacy fallback: `nearai.session`) | `NEARAI_SESSION_TOKEN` (legacy migration only) |
-| Anthropic | API key | `llm_anthropic_api_key` | `ANTHROPIC_API_KEY` |
+| Anthropic | API key | `llm_anthropic_api_key` | `ANTHROPIC_API_KEY` (+ optional `ANTHROPIC_BASE_URL` for Anthropic-compatible gateways) |
 | OpenAI | API key | `llm_openai_api_key` | `OPENAI_API_KEY` |
 | Ollama | None | - | - |
 | OpenAI-compatible | Optional API key | `llm_compatible_api_key` | `LLM_API_KEY` |
@@ -217,6 +217,8 @@ in bootstrap env. Runtime NEAR session validation is executed only for
 4. Present list + "Custom model ID" escape hatch
 5. Store in `self.settings.selected_model`
 6. Provider-specific runtime uses this selected value as fallback model
+   - Anthropic: `selected_model` is used when `ANTHROPIC_MODEL` env var is unset
+   - OpenAI: `selected_model` is used when `OPENAI_MODEL` env var is unset
    - Ollama: `selected_model` is used when `OLLAMA_MODEL` env var is unset
    - OpenAI-compatible: `selected_model` is used when `LLM_MODEL` env var is unset
 

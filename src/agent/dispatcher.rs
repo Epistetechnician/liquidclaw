@@ -15,6 +15,51 @@ use crate::context::JobContext;
 use crate::error::Error;
 use crate::llm::{ChatMessage, Reasoning, ReasoningContext, RespondResult};
 
+const DEFAULT_MAX_TOOL_ITERATIONS: usize = 30;
+const MAX_TOOL_ITERATIONS_CAP: usize = 200;
+
+fn resolve_max_tool_iterations() -> usize {
+    let Ok(raw) = std::env::var("AGENT_MAX_TOOL_ITERATIONS") else {
+        return DEFAULT_MAX_TOOL_ITERATIONS;
+    };
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_MAX_TOOL_ITERATIONS;
+    }
+
+    let parsed = match trimmed.parse::<usize>() {
+        Ok(value) => value,
+        Err(_) => {
+            tracing::warn!(
+                value = %trimmed,
+                default = DEFAULT_MAX_TOOL_ITERATIONS,
+                "Invalid AGENT_MAX_TOOL_ITERATIONS; using default"
+            );
+            return DEFAULT_MAX_TOOL_ITERATIONS;
+        }
+    };
+
+    if parsed == 0 {
+        tracing::warn!(
+            default = DEFAULT_MAX_TOOL_ITERATIONS,
+            "AGENT_MAX_TOOL_ITERATIONS must be > 0; using default"
+        );
+        return DEFAULT_MAX_TOOL_ITERATIONS;
+    }
+
+    if parsed > MAX_TOOL_ITERATIONS_CAP {
+        tracing::warn!(
+            requested = parsed,
+            capped = MAX_TOOL_ITERATIONS_CAP,
+            "AGENT_MAX_TOOL_ITERATIONS exceeds cap; applying cap"
+        );
+        return MAX_TOOL_ITERATIONS_CAP;
+    }
+
+    parsed
+}
+
 /// Result of the agentic loop execution.
 pub(super) enum AgenticLoopResult {
     /// Completed with a response.
@@ -111,16 +156,16 @@ impl Agent {
         // Create a JobContext for tool execution (chat doesn't have a real job)
         let job_ctx = JobContext::with_user(&message.user_id, "chat", "Interactive chat session");
 
-        const MAX_TOOL_ITERATIONS: usize = 10;
+        let max_tool_iterations = resolve_max_tool_iterations();
         let mut iteration = 0;
         let mut tools_executed = resume_after_tool;
 
         loop {
             iteration += 1;
-            if iteration > MAX_TOOL_ITERATIONS {
+            if iteration > max_tool_iterations {
                 return Err(crate::error::LlmError::InvalidResponse {
                     provider: "agent".to_string(),
-                    reason: format!("Exceeded maximum tool iterations ({})", MAX_TOOL_ITERATIONS),
+                    reason: format!("Exceeded maximum tool iterations ({})", max_tool_iterations),
                 }
                 .into());
             }
@@ -540,6 +585,64 @@ impl Agent {
             }
             .into()
         })
+    }
+}
+
+#[cfg(test)]
+mod max_iteration_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+    fn clear_env() {
+        // SAFETY: Env mutation is protected by ENV_MUTEX in tests.
+        unsafe {
+            std::env::remove_var("AGENT_MAX_TOOL_ITERATIONS");
+        }
+    }
+
+    #[test]
+    fn max_tool_iterations_defaults_when_unset() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_env();
+        assert_eq!(resolve_max_tool_iterations(), DEFAULT_MAX_TOOL_ITERATIONS);
+    }
+
+    #[test]
+    fn max_tool_iterations_uses_valid_env_value() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_env();
+        // SAFETY: Env mutation is protected by ENV_MUTEX in tests.
+        unsafe {
+            std::env::set_var("AGENT_MAX_TOOL_ITERATIONS", "64");
+        }
+        assert_eq!(resolve_max_tool_iterations(), 64);
+        clear_env();
+    }
+
+    #[test]
+    fn max_tool_iterations_defaults_on_invalid_env_value() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_env();
+        // SAFETY: Env mutation is protected by ENV_MUTEX in tests.
+        unsafe {
+            std::env::set_var("AGENT_MAX_TOOL_ITERATIONS", "nope");
+        }
+        assert_eq!(resolve_max_tool_iterations(), DEFAULT_MAX_TOOL_ITERATIONS);
+        clear_env();
+    }
+
+    #[test]
+    fn max_tool_iterations_caps_large_env_value() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_env();
+        // SAFETY: Env mutation is protected by ENV_MUTEX in tests.
+        unsafe {
+            std::env::set_var("AGENT_MAX_TOOL_ITERATIONS", "999");
+        }
+        assert_eq!(resolve_max_tool_iterations(), MAX_TOOL_ITERATIONS_CAP);
+        clear_env();
     }
 }
 

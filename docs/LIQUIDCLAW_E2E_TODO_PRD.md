@@ -278,7 +278,10 @@ Acceptance:
   - Delivered in runtime:
     - System command parser canonicalizes aliases for positions/exposure/funding/risk plus pause/resume and receipt/verify variants.
     - REPL slash completion/help now exposes the WS-2 command set, including `/verify <receipt-id>` and `/receipts <agent-id>`.
-    - Command handlers return deterministic, formatted status surfaces for `/positions`, `/vault`, and `/risk` using configured runtime policy and stored audit telemetry while live market/vault adapters remain pending in WS-3/WS-5.
+    - Command handlers return deterministic, formatted status surfaces for `/positions`, `/vault`, and `/risk` using configured runtime policy and stored audit telemetry.
+    - `/funding` and `/vault` now execute HyperClaw bridge-backed fund/vault workflows (provision/fund/balance + create/deposit/withdraw), with testnet-first mutation gating and explicit mainnet override.
+    - `/vault run` and `/vault execute` now support local attested strategy execution path using deterministic Hyperliquid receipts + proof lineage + persisted audit artifacts.
+    - `/verify` and `/receipts` now read persisted audit records instead of returning placeholder acknowledgements.
   - Files: `src/agent/commands.rs`, `src/agent/submission.rs`, `src/channels/repl.rs`
 
 - [x] Add typo-tolerant command suggestions for unknown slash commands.
@@ -304,7 +307,7 @@ Acceptance:
 
 - REPL operates as a professional fund-manager console with actionable, crypto-specific control and diagnostics.
 
-WS-2 status (2026-02-19): 4 of 4 scoped checklist items delivered for command parsing/surface, typo suggestions, runtime stage signaling, and structured incident rendering. Hyperliquid execution, receipt verification backends, and receipt index remain tracked in WS-3 through WS-5.
+WS-2 status (2026-02-20): command parsing/surface, typo suggestions, runtime stage signaling, structured incident rendering, attested `/vault run` flow, and audit-backed `/verify` + `/receipts` retrieval are delivered. Bridge lifecycle continuity and external backend parity remain tracked in WS-3 through WS-5.
 
 ## WS-3: Hyperliquid Intent and Execution Pipeline
 

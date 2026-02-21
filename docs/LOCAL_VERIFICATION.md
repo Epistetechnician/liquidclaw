@@ -29,6 +29,10 @@ cd liquidclaw
 The script performs:
 
 1. Strict env contract checks for deployment-critical settings (LLM backend, wallet/vault policy, verification backend, fallback chain path).
-2. Placeholder guard checks to block accidental deploys with default auth placeholders.
-3. `cargo run -- doctor --strict startup`
-4. `cargo run -- doctor --strict`
+2. For `LLM_BACKEND=anthropic`, enforces MiniMax production contract:
+   - `ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic`
+   - `ANTHROPIC_MODEL` in the supported MiniMax model set (`MiniMax-M2.5`, `MiniMax-M2.5-highspeed`, `MiniMax-M2.1`, `MiniMax-M2.1-highspeed`, `MiniMax-M2`)
+   - `ANTHROPIC_API_KEY` is non-placeholder
+3. Placeholder guard checks to block accidental deploys with default auth placeholders.
+4. `cargo run -- doctor --strict startup`
+5. `cargo run -- doctor --strict`
