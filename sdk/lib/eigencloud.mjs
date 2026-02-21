@@ -6,6 +6,8 @@ import { parseEnvFile, upsertEnvFile } from "./env-file.mjs";
 
 const VALID_AUTH_SCHEMES = new Set(["bearer", "api_key", "none"]);
 const VALID_NETWORKS = new Set(["mainnet", "testnet"]);
+const DEFAULT_OPERATOR_WALLET_ADDRESS = "0x0000000000000000000000000000000000000001";
+const DEFAULT_VAULT_ADDRESS = "0x0000000000000000000000000000000000000002";
 
 function normalizeAuthScheme(value) {
   const normalized = String(value || "bearer").trim().toLowerCase();
@@ -77,16 +79,42 @@ export function buildEigenCloudEntries(config = {}) {
   const gatewayPort = normalizePort(config.gatewayPort, 3000);
   const gatewayHost = String(config.gatewayHost || "0.0.0.0").trim() || "0.0.0.0";
   const timeoutMs = String(config.timeoutMs || 5000);
+  const llmBackend = String(config.llmBackend || "anthropic").trim() || "anthropic";
+  const anthropicBaseUrl =
+    String(config.anthropicBaseUrl || "https://api.minimax.io/anthropic").trim() ||
+    "https://api.minimax.io/anthropic";
+  const anthropicModel = String(config.anthropicModel || "MiniMax-M2.5").trim() || "MiniMax-M2.5";
+  const anthropicApiKey = String(config.anthropicApiKey || "").trim();
 
   const frontdoorDefault =
     config.frontdoorDefaultInstanceUrl || `/gateway?token=${gatewayAuthToken}`;
   const frontdoorVerifyAppBaseUrl =
     config.frontdoorVerifyAppBaseUrl || "https://verify-sepolia.eigencloud.xyz/app";
+  const fallbackChainPath =
+    config.verificationFallbackChainPath ||
+    path.join(os.homedir(), ".liquidclaw", "receipts", "receipt-chain.ndjson");
+  const custodyMode = String(config.custodyMode || "operator_wallet").trim() || "operator_wallet";
+  const operatorWalletAddress =
+    String(config.operatorWalletAddress || DEFAULT_OPERATOR_WALLET_ADDRESS).trim() ||
+    DEFAULT_OPERATOR_WALLET_ADDRESS;
+  const userWalletAddress = String(config.userWalletAddress || "").trim();
+  const vaultAddress = String(config.vaultAddress || DEFAULT_VAULT_ADDRESS).trim() || DEFAULT_VAULT_ADDRESS;
+  const maxPositionSizeUsd = String(config.maxPositionSizeUsd || 1000);
+  const leverageCap = String(config.leverageCap || 2);
+  const killSwitchEnabled = truthy(config.killSwitchEnabled, true) ? "true" : "false";
+  const killSwitchBehavior = String(config.killSwitchBehavior || "pause_agent").trim() || "pause_agent";
+  const fallbackSigningKeyId =
+    String(config.verificationFallbackSigningKeyId || "liquidclaw-local-fallback-v1").trim() ||
+    "liquidclaw-local-fallback-v1";
 
   return {
     DATABASE_BACKEND: "libsql",
     LIBSQL_PATH:
       config.libsqlPath || path.join(os.homedir(), ".liquidclaw", "liquidclaw.db"),
+    LLM_BACKEND: llmBackend,
+    ANTHROPIC_API_KEY: anthropicApiKey,
+    ANTHROPIC_BASE_URL: anthropicBaseUrl,
+    ANTHROPIC_MODEL: anthropicModel,
     GATEWAY_ENABLED: "true",
     GATEWAY_HOST: gatewayHost,
     GATEWAY_PORT: gatewayPort,
@@ -107,10 +135,20 @@ export function buildEigenCloudEntries(config = {}) {
     EIGENCLOUD_AUTH_TOKEN: authScheme === "none" ? "" : authToken,
     EIGENCLOUD_TIMEOUT_MS: timeoutMs,
     VERIFICATION_FALLBACK_ENABLED: "true",
+    VERIFICATION_FALLBACK_SIGNING_KEY_ID: fallbackSigningKeyId,
+    VERIFICATION_FALLBACK_CHAIN_PATH: fallbackChainPath,
     VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS: "true",
     CLI_ENABLED: "true",
     HYPERLIQUID_NETWORK: network,
     HYPERLIQUID_PAPER_LIVE_POLICY: config.paperLivePolicy || "paper_only",
+    HYPERLIQUID_CUSTODY_MODE: custodyMode,
+    HYPERLIQUID_OPERATOR_WALLET_ADDRESS: operatorWalletAddress,
+    HYPERLIQUID_USER_WALLET_ADDRESS: userWalletAddress,
+    HYPERLIQUID_VAULT_ADDRESS: vaultAddress,
+    HYPERLIQUID_MAX_POSITION_SIZE_USD: maxPositionSizeUsd,
+    HYPERLIQUID_LEVERAGE_CAP: leverageCap,
+    HYPERLIQUID_KILL_SWITCH_ENABLED: killSwitchEnabled,
+    HYPERLIQUID_KILL_SWITCH_BEHAVIOR: killSwitchBehavior,
     RUST_LOG: config.rustLog || "liquidclaw=info",
   };
 }
@@ -128,6 +166,13 @@ export async function bootstrapEigenCloud(config = {}) {
     gatewayAuthToken: config.gatewayAuthToken || existing.GATEWAY_AUTH_TOKEN,
     gatewayHost: config.gatewayHost || existing.GATEWAY_HOST || "0.0.0.0",
     gatewayPort: config.gatewayPort || existing.GATEWAY_PORT || 3000,
+    llmBackend: config.llmBackend || existing.LLM_BACKEND || "anthropic",
+    anthropicApiKey: config.anthropicApiKey || existing.ANTHROPIC_API_KEY || "",
+    anthropicBaseUrl:
+      config.anthropicBaseUrl ||
+      existing.ANTHROPIC_BASE_URL ||
+      "https://api.minimax.io/anthropic",
+    anthropicModel: config.anthropicModel || existing.ANTHROPIC_MODEL || "MiniMax-M2.5",
     network: config.network || existing.HYPERLIQUID_NETWORK || "testnet",
     timeoutMs: config.timeoutMs || existing.EIGENCLOUD_TIMEOUT_MS || 5000,
     libsqlPath: config.libsqlPath || existing.LIBSQL_PATH,
@@ -150,6 +195,27 @@ export async function bootstrapEigenCloud(config = {}) {
       existing.GATEWAY_FRONTDOOR_DEFAULT_INSTANCE_URL,
     paperLivePolicy:
       config.paperLivePolicy || existing.HYPERLIQUID_PAPER_LIVE_POLICY || "paper_only",
+    custodyMode: config.custodyMode || existing.HYPERLIQUID_CUSTODY_MODE || "operator_wallet",
+    operatorWalletAddress:
+      config.operatorWalletAddress ||
+      existing.HYPERLIQUID_OPERATOR_WALLET_ADDRESS ||
+      DEFAULT_OPERATOR_WALLET_ADDRESS,
+    userWalletAddress: config.userWalletAddress || existing.HYPERLIQUID_USER_WALLET_ADDRESS || "",
+    vaultAddress:
+      config.vaultAddress || existing.HYPERLIQUID_VAULT_ADDRESS || DEFAULT_VAULT_ADDRESS,
+    maxPositionSizeUsd:
+      config.maxPositionSizeUsd || existing.HYPERLIQUID_MAX_POSITION_SIZE_USD || 1000,
+    leverageCap: config.leverageCap || existing.HYPERLIQUID_LEVERAGE_CAP || 2,
+    killSwitchEnabled:
+      config.killSwitchEnabled ?? existing.HYPERLIQUID_KILL_SWITCH_ENABLED ?? true,
+    killSwitchBehavior:
+      config.killSwitchBehavior || existing.HYPERLIQUID_KILL_SWITCH_BEHAVIOR || "pause_agent",
+    verificationFallbackSigningKeyId:
+      config.verificationFallbackSigningKeyId ||
+      existing.VERIFICATION_FALLBACK_SIGNING_KEY_ID ||
+      "liquidclaw-local-fallback-v1",
+    verificationFallbackChainPath:
+      config.verificationFallbackChainPath || existing.VERIFICATION_FALLBACK_CHAIN_PATH,
     rustLog: config.rustLog || existing.RUST_LOG || "liquidclaw=info",
   };
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- add `scripts/release-demo-readiness.sh` to run demo production release gates (frontend lint, Rust verification, ecloud doctor checks, optional hyperClaw lint/check)
+- add Eigen review release dossier and timed end-to-end demo flow (`docs/EIGEN_REVIEW_DEMO_RELEASE.md`)
+
+### Fixed
+
+- reduce frontdoor provisioning helper argument fan-out and resolve clippy `too_many_arguments` / `manual_is_multiple_of` blockers in `src/channels/web/frontdoor.rs`
+
 ## [0.5.0](https://github.com/nearai/liquidclaw/compare/v0.4.0...v0.5.0) - 2026-02-17
 
 ### Added

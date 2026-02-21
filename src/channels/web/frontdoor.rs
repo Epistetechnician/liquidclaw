@@ -347,19 +347,18 @@ impl FrontdoorService {
         };
 
         let result = if let Some(cmd_template) = command {
-            execute_provision_command(
-                &cmd_template,
+            let command_input = ProvisionCommandInput {
                 session_id,
-                &wallet,
-                privy_user.as_deref(),
-                privy_identity_token.as_deref(),
-                privy_access_token.as_deref(),
+                wallet: &wallet,
+                privy_user_id: privy_user.as_deref(),
+                privy_identity_token: privy_identity_token.as_deref(),
+                privy_access_token: privy_access_token.as_deref(),
                 chain_id,
                 version,
-                &cfg,
-                verify_base_url.as_deref(),
-            )
-            .await
+                config: &cfg,
+                verify_base_url: verify_base_url.as_deref(),
+            };
+            execute_provision_command(&cmd_template, &command_input).await
         } else if let Some(url) = default_url {
             Ok(ProvisioningResult {
                 instance_url: url.clone(),
@@ -525,90 +524,98 @@ fn looks_like_verify_url(candidate: &str) -> bool {
     false
 }
 
-async fn execute_provision_command(
-    template: &str,
+struct ProvisionCommandInput<'a> {
     session_id: Uuid,
-    wallet: &str,
-    privy_user_id: Option<&str>,
-    privy_identity_token: Option<&str>,
-    privy_access_token: Option<&str>,
+    wallet: &'a str,
+    privy_user_id: Option<&'a str>,
+    privy_identity_token: Option<&'a str>,
+    privy_access_token: Option<&'a str>,
     chain_id: u64,
     version: u64,
-    config: &FrontdoorUserConfig,
-    verify_base_url: Option<&str>,
+    config: &'a FrontdoorUserConfig,
+    verify_base_url: Option<&'a str>,
+}
+
+async fn execute_provision_command(
+    template: &str,
+    input: &ProvisionCommandInput<'_>,
 ) -> Result<ProvisioningResult, String> {
-    let config_json =
-        serde_json::to_string(config).map_err(|e| format!("config serialization failed: {e}"))?;
+    let config_json = serde_json::to_string(input.config)
+        .map_err(|e| format!("config serialization failed: {e}"))?;
     let config_b64 =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(config_json.as_bytes());
-    let eigencloud_auth_key = config.eigencloud_auth_key.clone().unwrap_or_default();
-    let verify_app_base_url = verify_base_url.unwrap_or("").to_string();
+    let eigencloud_auth_key = input.config.eigencloud_auth_key.clone().unwrap_or_default();
+    let verify_app_base_url = input.verify_base_url.unwrap_or("").to_string();
 
     let replacements = [
         (
             "{session_id}",
             "LIQUIDCLAW_FRONTDOOR_SESSION_ID",
-            session_id.to_string(),
+            input.session_id.to_string(),
         ),
         (
             "{wallet_address}",
             "LIQUIDCLAW_FRONTDOOR_WALLET_ADDRESS",
-            wallet.to_string(),
+            input.wallet.to_string(),
         ),
         (
             "{privy_user_id}",
             "LIQUIDCLAW_FRONTDOOR_PRIVY_USER_ID",
-            privy_user_id.unwrap_or("").to_string(),
+            input.privy_user_id.unwrap_or("").to_string(),
         ),
         (
             "{privy_identity_token}",
             "LIQUIDCLAW_FRONTDOOR_PRIVY_IDENTITY_TOKEN",
-            privy_identity_token.unwrap_or("").to_string(),
+            input.privy_identity_token.unwrap_or("").to_string(),
         ),
         (
             "{privy_access_token}",
             "LIQUIDCLAW_FRONTDOOR_PRIVY_ACCESS_TOKEN",
-            privy_access_token.unwrap_or("").to_string(),
+            input.privy_access_token.unwrap_or("").to_string(),
         ),
         (
             "{chain_id}",
             "LIQUIDCLAW_FRONTDOOR_CHAIN_ID",
-            chain_id.to_string(),
+            input.chain_id.to_string(),
         ),
         (
             "{version}",
             "LIQUIDCLAW_FRONTDOOR_VERSION",
-            version.to_string(),
+            input.version.to_string(),
         ),
         (
             "{profile_name}",
             "LIQUIDCLAW_FRONTDOOR_PROFILE_NAME",
-            config.profile_name.clone(),
+            input.config.profile_name.clone(),
         ),
         (
             "{custody_mode}",
             "LIQUIDCLAW_FRONTDOOR_CUSTODY_MODE",
-            config.custody_mode.clone(),
+            input.config.custody_mode.clone(),
         ),
         (
             "{operator_wallet_address}",
             "LIQUIDCLAW_FRONTDOOR_OPERATOR_WALLET_ADDRESS",
-            config.operator_wallet_address.clone().unwrap_or_default(),
+            input
+                .config
+                .operator_wallet_address
+                .clone()
+                .unwrap_or_default(),
         ),
         (
             "{user_wallet_address}",
             "LIQUIDCLAW_FRONTDOOR_USER_WALLET_ADDRESS",
-            config.user_wallet_address.clone().unwrap_or_default(),
+            input.config.user_wallet_address.clone().unwrap_or_default(),
         ),
         (
             "{vault_address}",
             "LIQUIDCLAW_FRONTDOOR_VAULT_ADDRESS",
-            config.vault_address.clone().unwrap_or_default(),
+            input.config.vault_address.clone().unwrap_or_default(),
         ),
         (
             "{gateway_auth_key}",
             "LIQUIDCLAW_FRONTDOOR_GATEWAY_AUTH_KEY",
-            config.gateway_auth_key.clone(),
+            input.config.gateway_auth_key.clone(),
         ),
         (
             "{eigencloud_auth_key}",
@@ -618,12 +625,13 @@ async fn execute_provision_command(
         (
             "{verification_backend}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_BACKEND",
-            config.verification_backend.clone(),
+            input.config.verification_backend.clone(),
         ),
         (
             "{verification_eigencloud_endpoint}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_EIGENCLOUD_ENDPOINT",
-            config
+            input
+                .config
                 .verification_eigencloud_endpoint
                 .clone()
                 .unwrap_or_default(),
@@ -631,17 +639,17 @@ async fn execute_provision_command(
         (
             "{verification_eigencloud_auth_scheme}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_EIGENCLOUD_AUTH_SCHEME",
-            config.verification_eigencloud_auth_scheme.clone(),
+            input.config.verification_eigencloud_auth_scheme.clone(),
         ),
         (
             "{verification_eigencloud_timeout_ms}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_EIGENCLOUD_TIMEOUT_MS",
-            config.verification_eigencloud_timeout_ms.to_string(),
+            input.config.verification_eigencloud_timeout_ms.to_string(),
         ),
         (
             "{verification_fallback_enabled}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_ENABLED",
-            if config.verification_fallback_enabled {
+            if input.config.verification_fallback_enabled {
                 "true".to_string()
             } else {
                 "false".to_string()
@@ -650,7 +658,8 @@ async fn execute_provision_command(
         (
             "{verification_fallback_signing_key_id}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_SIGNING_KEY_ID",
-            config
+            input
+                .config
                 .verification_fallback_signing_key_id
                 .clone()
                 .unwrap_or_default(),
@@ -658,7 +667,8 @@ async fn execute_provision_command(
         (
             "{verification_fallback_chain_path}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_CHAIN_PATH",
-            config
+            input
+                .config
                 .verification_fallback_chain_path
                 .clone()
                 .unwrap_or_default(),
@@ -666,7 +676,7 @@ async fn execute_provision_command(
         (
             "{verification_fallback_require_signed_receipts}",
             "LIQUIDCLAW_FRONTDOOR_VERIFICATION_FALLBACK_REQUIRE_SIGNED_RECEIPTS",
-            if config.verification_fallback_require_signed_receipts {
+            if input.config.verification_fallback_require_signed_receipts {
                 "true".to_string()
             } else {
                 "false".to_string()
@@ -715,7 +725,7 @@ async fn execute_provision_command(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let Some(result) = execute_provision_output(&stdout, verify_base_url) else {
+    let Some(result) = execute_provision_output(&stdout, input.verify_base_url) else {
         return Err(
             "provision command succeeded but did not return an instance url in stdout".to_string(),
         );
@@ -854,7 +864,7 @@ fn decode_hex_prefixed(value: &str) -> Result<Vec<u8>, String> {
     if hex.is_empty() {
         return Err("hex string is empty".to_string());
     }
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return Err("hex string must have an even number of characters".to_string());
     }
 

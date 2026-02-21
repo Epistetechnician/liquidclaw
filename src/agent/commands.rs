@@ -4,23 +4,34 @@
 //! and other command processing from the core agent loop.
 
 use std::cmp::max;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::agent::attestation::{
+    build_copytrade_proof_lineage_hash, create_eigen_verification_job,
+};
 use crate::agent::session::Session;
 use crate::agent::submission::SubmissionResult;
 use crate::agent::{
-    Agent, CopyTradingInitializationProfile, InformationSharingScope, MessageIntent,
-    compile_copytrade_policy,
+    A2aExecutionIntentContract, Agent, CopyTradingInitializationProfile, ExecutionMode,
+    ExecutionReceipt, ExecutionSide, InformationSharingScope, IntentAuditRecord, IntentEnvelope,
+    MessageIntent, RiskLimitsPayload, SimulatedFill, StrategyPayload, VerificationBackend,
+    VerificationRecord, VerificationStatus, compile_copytrade_policy, deterministic_hash,
 };
 use crate::channels::{IncomingMessage, StatusUpdate};
+use crate::context::JobContext;
 use crate::error::{ConfigError, Error};
 use crate::llm::ChatMessage;
+use crate::secrets::{VerificationJobCredentialRef, VerificationJobProvider};
 use crate::settings::Settings;
 
 const COMMAND_SUGGESTIONS: &[&str] = &[
@@ -59,6 +70,55 @@ const COMMAND_SUGGESTIONS: &[&str] = &[
     "thread",
     "resume",
 ];
+
+const MAINNET_OVERRIDE_FLAG: &str = "--allow-mainnet";
+const AUTO_ACTIVATE_DISABLE_FLAG: &str = "--no-auto-activate";
+const INCLUDE_PNL_FLAG: &str = "--include-pnl";
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| arg.eq_ignore_ascii_case(flag))
+}
+
+fn strip_flag(args: &[String], flag: &str) -> Vec<String> {
+    args.iter()
+        .filter(|arg| !arg.eq_ignore_ascii_case(flag))
+        .cloned()
+        .collect()
+}
+
+fn parse_positive_usd_amount(raw: &str) -> Result<String, String> {
+    let parsed = Decimal::from_str(raw.trim())
+        .map_err(|_| format!("Invalid USD amount '{}': expected a decimal number.", raw))?;
+    if parsed <= Decimal::ZERO {
+        return Err("Amount must be greater than zero.".to_string());
+    }
+    if parsed.scale() > 6 {
+        return Err("Amount supports at most 6 decimal places.".to_string());
+    }
+    Ok(parsed.round_dp(6).normalize().to_string())
+}
+
+fn is_hex_wallet_address(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 42 || !value.starts_with("0x") {
+        return false;
+    }
+    bytes[2..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn render_json_block(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn testnet_guard_error(network: &str, allow_mainnet: bool, operation: &str) -> Option<String> {
+    if allow_mainnet || network.eq_ignore_ascii_case("testnet") {
+        return None;
+    }
+    Some(format!(
+        "{} is blocked while hyperliquid_runtime.network='{}'. Use testnet or pass {} explicitly.",
+        operation, network, MAINNET_OVERRIDE_FLAG
+    ))
+}
 
 fn canonicalize_system_command_name(command: &str) -> String {
     let lower = command.trim().trim_start_matches('/').to_ascii_lowercase();
@@ -183,6 +243,253 @@ fn mask_hex_address(address: Option<&str>) -> String {
     value.to_string()
 }
 
+const VAULT_RUN_USAGE: &str = "Usage: /vault run <symbol> <buy|sell> <notional_usd> <price_ref> --attestation <64-hex> [--signal-hash <64-hex>] [--leverage <x>] [--mode <paper|live>] [--live-policy-gate] [--market-context-hash <64-hex>] [--strategy <name>] [--agent-id <uuid>]";
+
+#[derive(Debug, Clone)]
+struct VaultRunRequest {
+    symbol: String,
+    side: String,
+    notional: Decimal,
+    price_ref: Decimal,
+    leverage: Option<Decimal>,
+    mode: String,
+    live_policy_gate: bool,
+    wallet_attestation_hash: String,
+    source_signal_hash: Option<String>,
+    market_context_hash: Option<String>,
+    strategy_name: String,
+    agent_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HyperliquidToolFill {
+    quantity: String,
+    price: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HyperliquidToolReceipt {
+    receipt_id: String,
+    mode: String,
+    symbol: String,
+    side: String,
+    notional: String,
+    price_ref: String,
+    simulated_fills: Vec<HyperliquidToolFill>,
+    decision_hash: String,
+    #[serde(default)]
+    policy_hash: Option<String>,
+    #[serde(default)]
+    source_signal_hash: Option<String>,
+    #[serde(default)]
+    wallet_attestation_hash: Option<String>,
+}
+
+fn is_lower_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn parse_decimal_arg(name: &str, value: &str) -> Result<Decimal, String> {
+    Decimal::from_str(value).map_err(|err| format!("invalid {name} '{}': {}", value, err))
+}
+
+fn take_flag_value(args: &[String], index: &mut usize, name: &str) -> Result<String, String> {
+    let value = args
+        .get(*index + 1)
+        .ok_or_else(|| format!("{name} requires a value"))?
+        .to_string();
+    if value.starts_with("--") {
+        return Err(format!("{name} requires a value"));
+    }
+    *index += 2;
+    Ok(value)
+}
+
+fn parse_vault_run_args(args: &[String]) -> Result<VaultRunRequest, String> {
+    let Some(command) = args.first() else {
+        return Err(VAULT_RUN_USAGE.to_string());
+    };
+    if command != "run" && command != "execute" {
+        return Err(VAULT_RUN_USAGE.to_string());
+    }
+
+    let mut index = 1usize;
+    let mut positional = Vec::new();
+    while index < args.len() && !args[index].starts_with("--") {
+        positional.push(args[index].clone());
+        index += 1;
+    }
+
+    if positional.len() < 4 {
+        return Err(VAULT_RUN_USAGE.to_string());
+    }
+
+    let symbol = positional[0].trim().to_ascii_uppercase();
+    let side = positional[1].trim().to_ascii_lowercase();
+    if symbol.is_empty() {
+        return Err("symbol cannot be empty".to_string());
+    }
+    if side != "buy" && side != "sell" {
+        return Err("side must be 'buy' or 'sell'".to_string());
+    }
+
+    let notional = parse_decimal_arg("notional_usd", &positional[2])?;
+    if notional <= Decimal::ZERO {
+        return Err("notional_usd must be greater than zero".to_string());
+    }
+    let price_ref = parse_decimal_arg("price_ref", &positional[3])?;
+    if price_ref <= Decimal::ZERO {
+        return Err("price_ref must be greater than zero".to_string());
+    }
+
+    let mut leverage = None;
+    let mut mode = "paper".to_string();
+    let mut live_policy_gate = false;
+    let mut wallet_attestation_hash: Option<String> = None;
+    let mut source_signal_hash: Option<String> = None;
+    let mut market_context_hash: Option<String> = None;
+    let mut strategy_name = "vault_strategy_attested".to_string();
+    let mut agent_id = None;
+
+    while index < args.len() {
+        match args[index].as_str() {
+            "--attestation" | "--wallet-attestation-hash" => {
+                let value = take_flag_value(args, &mut index, "--attestation")?;
+                wallet_attestation_hash = Some(value);
+            }
+            "--signal-hash" => {
+                let value = take_flag_value(args, &mut index, "--signal-hash")?;
+                source_signal_hash = Some(value);
+            }
+            "--leverage" => {
+                let value = take_flag_value(args, &mut index, "--leverage")?;
+                let parsed = parse_decimal_arg("leverage", &value)?;
+                if parsed <= Decimal::ZERO {
+                    return Err("leverage must be greater than zero".to_string());
+                }
+                leverage = Some(parsed);
+            }
+            "--mode" => {
+                let value = take_flag_value(args, &mut index, "--mode")?;
+                let normalized = value.trim().to_ascii_lowercase();
+                if normalized != "paper" && normalized != "live" {
+                    return Err("mode must be 'paper' or 'live'".to_string());
+                }
+                mode = normalized;
+            }
+            "--live-policy-gate" => {
+                live_policy_gate = true;
+                index += 1;
+            }
+            "--market-context-hash" => {
+                let value = take_flag_value(args, &mut index, "--market-context-hash")?;
+                market_context_hash = Some(value);
+            }
+            "--strategy" => {
+                let value = take_flag_value(args, &mut index, "--strategy")?;
+                strategy_name = value.trim().to_string();
+                if strategy_name.is_empty() {
+                    return Err("strategy name cannot be empty".to_string());
+                }
+            }
+            "--agent-id" => {
+                let value = take_flag_value(args, &mut index, "--agent-id")?;
+                agent_id = Some(
+                    Uuid::parse_str(&value)
+                        .map_err(|_| "agent-id must be a valid UUID".to_string())?,
+                );
+            }
+            other => {
+                return Err(format!(
+                    "unknown /vault run option: {other}\n{VAULT_RUN_USAGE}"
+                ));
+            }
+        }
+    }
+
+    let wallet_attestation_hash = wallet_attestation_hash
+        .ok_or_else(|| format!("attested execution requires --attestation\n{VAULT_RUN_USAGE}"))?;
+    if !is_lower_hex_64(&wallet_attestation_hash) {
+        return Err("attestation hash must be a 64-char lowercase hex value".to_string());
+    }
+    if let Some(ref signal_hash) = source_signal_hash
+        && !is_lower_hex_64(signal_hash)
+    {
+        return Err("signal hash must be a 64-char lowercase hex value".to_string());
+    }
+    if let Some(ref hash) = market_context_hash
+        && !is_lower_hex_64(hash)
+    {
+        return Err("market_context_hash must be a 64-char lowercase hex value".to_string());
+    }
+    if mode == "live" && !live_policy_gate {
+        return Err("live mode requires --live-policy-gate".to_string());
+    }
+
+    Ok(VaultRunRequest {
+        symbol,
+        side,
+        notional,
+        price_ref,
+        leverage,
+        mode,
+        live_policy_gate,
+        wallet_attestation_hash,
+        source_signal_hash,
+        market_context_hash,
+        strategy_name,
+        agent_id,
+    })
+}
+
+fn map_tool_receipt_to_artifact(
+    intent_id: Uuid,
+    receipt: &HyperliquidToolReceipt,
+) -> Result<ExecutionReceipt, String> {
+    let mode = match receipt.mode.as_str() {
+        "paper" => ExecutionMode::Paper,
+        "live" => ExecutionMode::Live,
+        other => return Err(format!("unexpected execution mode in receipt: {}", other)),
+    };
+    let side = match receipt.side.as_str() {
+        "buy" => ExecutionSide::Buy,
+        "sell" => ExecutionSide::Sell,
+        other => return Err(format!("unexpected execution side in receipt: {}", other)),
+    };
+
+    let notional = parse_decimal_arg("receipt.notional", &receipt.notional)?;
+    let price_ref = parse_decimal_arg("receipt.price_ref", &receipt.price_ref)?;
+
+    let mut fills = Vec::with_capacity(receipt.simulated_fills.len());
+    for fill in &receipt.simulated_fills {
+        fills.push(SimulatedFill {
+            quantity: parse_decimal_arg("receipt.simulated_fill.quantity", &fill.quantity)?,
+            price: parse_decimal_arg("receipt.simulated_fill.price", &fill.price)?,
+        });
+    }
+
+    Ok(ExecutionReceipt::new(
+        intent_id,
+        mode,
+        receipt.symbol.clone(),
+        side,
+        notional,
+        price_ref,
+        fills,
+        receipt.decision_hash.clone(),
+    ))
+}
+
+fn short_hash(value: &str) -> String {
+    if value.len() <= 12 {
+        return value.to_string();
+    }
+    format!("{}...{}", &value[..8], &value[value.len() - 4..])
+}
+
 #[derive(Debug, Clone)]
 enum ConnectorState {
     Healthy,
@@ -209,10 +516,10 @@ struct ConnectorProbe {
 }
 
 fn effective_hyperliquid_api_base_url(settings: &Settings) -> String {
-    if let Some(ref url) = settings.hyperliquid_runtime.api_base_url {
-        if !url.trim().is_empty() {
-            return url.trim_end_matches('/').to_string();
-        }
+    if let Some(ref url) = settings.hyperliquid_runtime.api_base_url
+        && !url.trim().is_empty()
+    {
+        return url.trim_end_matches('/').to_string();
     }
     if settings
         .hyperliquid_runtime
@@ -983,6 +1290,1046 @@ impl Agent {
         ))
     }
 
+    async fn execute_vault_strategy_for_user(
+        &self,
+        user_id: &str,
+        args: &[String],
+    ) -> Result<SubmissionResult, Error> {
+        let request = match parse_vault_run_args(args) {
+            Ok(request) => request,
+            Err(error) => return Ok(SubmissionResult::error(error)),
+        };
+
+        let settings = self.load_settings_for_user(user_id).await;
+        if let Some(error) = testnet_guard_error(
+            &settings.hyperliquid_runtime.network,
+            false,
+            "Vault strategy execution",
+        ) {
+            return Ok(SubmissionResult::error(error));
+        }
+
+        let leverage = request.leverage.unwrap_or(Decimal::ONE);
+        let max_notional = Decimal::from(settings.wallet_vault_policy.max_position_size_usd);
+        if request.notional > max_notional {
+            return Ok(SubmissionResult::error(format!(
+                "notional_usd {} exceeds wallet_vault_policy.max_position_size_usd {}",
+                request.notional.normalize(),
+                max_notional.normalize()
+            )));
+        }
+        let max_leverage = Decimal::from(settings.wallet_vault_policy.leverage_cap);
+        if leverage > max_leverage {
+            return Ok(SubmissionResult::error(format!(
+                "leverage {} exceeds wallet_vault_policy.leverage_cap {}",
+                leverage.normalize(),
+                max_leverage.normalize()
+            )));
+        }
+        if settings.wallet_vault_policy.vault_address.is_none() {
+            return Ok(SubmissionResult::error(
+                "wallet_vault_policy.vault_address must be configured before /vault run"
+                    .to_string(),
+            ));
+        }
+
+        let copy_profile = self.load_copytrading_profile_for_user(user_id).await;
+        let policy_text = format!(
+            "Require wallet attestation and signal hash. Max trade notional {}. Max leverage {}x. Max slippage {} bps.",
+            copy_profile.per_trade_notional_cap_usd.normalize(),
+            copy_profile.max_leverage.normalize(),
+            copy_profile.max_slippage_bps
+        );
+        let compiled_policy = match compile_copytrade_policy(&policy_text, &copy_profile) {
+            Ok(compiled) => compiled,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to compile deterministic policy: {}",
+                    error
+                )));
+            }
+        };
+
+        let source_signal_hash = if let Some(hash) = request.source_signal_hash.clone() {
+            hash
+        } else {
+            let seed = serde_json::json!({
+                "strategy": request.strategy_name,
+                "symbol": request.symbol,
+                "side": request.side,
+                "notional": request.notional.normalize().to_string(),
+                "price_ref": request.price_ref.normalize().to_string(),
+                "leverage": leverage.normalize().to_string(),
+                "network": settings.hyperliquid_runtime.network,
+                "vault_address": settings.wallet_vault_policy.vault_address,
+            });
+            match deterministic_hash(&seed) {
+                Ok(hash) => hash,
+                Err(error) => {
+                    return Ok(SubmissionResult::error(format!(
+                        "failed to compute source signal hash: {}",
+                        error
+                    )));
+                }
+            }
+        };
+
+        let market_context_hash = if let Some(hash) = request.market_context_hash.clone() {
+            hash
+        } else {
+            let seed = serde_json::json!({
+                "symbol": request.symbol,
+                "side": request.side,
+                "network": settings.hyperliquid_runtime.network,
+                "runtime_endpoint": effective_hyperliquid_api_base_url(&settings),
+                "generated_at": Utc::now().date_naive().to_string(),
+            });
+            match deterministic_hash(&seed) {
+                Ok(hash) => hash,
+                Err(error) => {
+                    return Ok(SubmissionResult::error(format!(
+                        "failed to compute market context hash: {}",
+                        error
+                    )));
+                }
+            }
+        };
+
+        let intent_id = Uuid::new_v4();
+        let mut strategy = StrategyPayload::new();
+        strategy.insert(
+            "name".to_string(),
+            serde_json::json!(request.strategy_name.clone()),
+        );
+        strategy.insert(
+            "symbol".to_string(),
+            serde_json::json!(request.symbol.clone()),
+        );
+        strategy.insert("side".to_string(), serde_json::json!(request.side.clone()));
+        strategy.insert(
+            "execution_mode".to_string(),
+            serde_json::json!(request.mode.clone()),
+        );
+        strategy.insert("attested_execution".to_string(), serde_json::json!(true));
+        strategy.insert(
+            "verification_backend".to_string(),
+            serde_json::json!(settings.verification_backend.backend.clone()),
+        );
+
+        let mut risk_limits = RiskLimitsPayload::new();
+        risk_limits.insert(
+            "max_position_size_usd".to_string(),
+            serde_json::json!(settings.wallet_vault_policy.max_position_size_usd),
+        );
+        risk_limits.insert(
+            "max_leverage".to_string(),
+            serde_json::json!(settings.wallet_vault_policy.leverage_cap),
+        );
+        risk_limits.insert(
+            "kill_switch_enabled".to_string(),
+            serde_json::json!(settings.wallet_vault_policy.kill_switch_enabled),
+        );
+        risk_limits.insert(
+            "kill_switch_behavior".to_string(),
+            serde_json::json!(settings.wallet_vault_policy.kill_switch_behavior.clone()),
+        );
+
+        let intent_envelope = IntentEnvelope {
+            intent_id,
+            agent_id: request
+                .agent_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "agent-main".to_string()),
+            user_id: user_id.to_string(),
+            strategy,
+            risk_limits: risk_limits.clone(),
+            market_context_hash: market_context_hash.clone(),
+            created_at: Utc::now(),
+        };
+        if let Err(error) = intent_envelope.validate() {
+            return Ok(SubmissionResult::error(format!(
+                "intent validation failed: {}",
+                error
+            )));
+        }
+
+        let mut tool_context =
+            JobContext::with_user(user_id, "vault_strategy_run", request.strategy_name.clone());
+        tool_context.metadata = serde_json::json!({
+            "hyperliquid_runtime": {
+                "paper_live_policy": settings.hyperliquid_runtime.paper_live_policy,
+            }
+        });
+
+        let mut profile_payload = BTreeMap::new();
+        profile_payload.insert(
+            "max_allocation_usd".to_string(),
+            serde_json::json!(copy_profile.max_allocation_usd.normalize().to_string()),
+        );
+        profile_payload.insert(
+            "per_trade_notional_cap_usd".to_string(),
+            serde_json::json!(
+                copy_profile
+                    .per_trade_notional_cap_usd
+                    .normalize()
+                    .to_string()
+            ),
+        );
+        profile_payload.insert(
+            "max_leverage".to_string(),
+            serde_json::json!(copy_profile.max_leverage.normalize().to_string()),
+        );
+        profile_payload.insert(
+            "symbol_allowlist".to_string(),
+            serde_json::json!(copy_profile.symbol_allowlist),
+        );
+        profile_payload.insert(
+            "symbol_denylist".to_string(),
+            serde_json::json!(copy_profile.symbol_denylist),
+        );
+        profile_payload.insert(
+            "max_slippage_bps".to_string(),
+            serde_json::json!(copy_profile.max_slippage_bps),
+        );
+        profile_payload.insert(
+            "information_sharing_scope".to_string(),
+            serde_json::json!(match copy_profile.information_sharing_scope {
+                InformationSharingScope::None => "none",
+                InformationSharingScope::SignalsOnly => "signals_only",
+                InformationSharingScope::SignalsAndExecution => "signals_and_execution",
+                InformationSharingScope::FullAudit => "full_audit",
+            }),
+        );
+
+        let tool_params = serde_json::json!({
+            "intent_id": intent_id.to_string(),
+            "mode": request.mode,
+            "live_policy_gate": request.live_policy_gate,
+            "paper_live_policy": settings.hyperliquid_runtime.paper_live_policy,
+            "trading_endpoint": effective_hyperliquid_api_base_url(&settings),
+            "verification_endpoint": settings.verification_backend.eigencloud_endpoint,
+            "symbol": request.symbol,
+            "side": request.side,
+            "notional": request.notional.normalize().to_string(),
+            "price_ref": request.price_ref.normalize().to_string(),
+            "leverage": leverage.normalize().to_string(),
+            "market_context_hash": market_context_hash,
+            "risk_limits": risk_limits,
+            "source_signal_hash": source_signal_hash,
+            "wallet_attestation_hash": request.wallet_attestation_hash,
+            "natural_language_policy": policy_text,
+            "copytrading_profile": profile_payload,
+        });
+
+        let Some(tool) = self.tools().get("hyperliquid_execute").await else {
+            return Ok(SubmissionResult::error(
+                "hyperliquid_execute tool is not registered".to_string(),
+            ));
+        };
+
+        let tool_output = match tool.execute(tool_params, &tool_context).await {
+            Ok(output) => output,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "vault strategy execution failed: {}",
+                    error
+                )));
+            }
+        };
+
+        let tool_receipt: HyperliquidToolReceipt =
+            match serde_json::from_value(tool_output.result.clone()) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    return Ok(SubmissionResult::error(format!(
+                        "failed to decode execution receipt: {}",
+                        error
+                    )));
+                }
+            };
+        if !is_lower_hex_64(&tool_receipt.decision_hash) {
+            return Ok(SubmissionResult::error(
+                "execution receipt decision_hash is invalid".to_string(),
+            ));
+        }
+
+        let execution_receipt = match map_tool_receipt_to_artifact(intent_id, &tool_receipt) {
+            Ok(receipt) => receipt,
+            Err(error) => return Ok(SubmissionResult::error(error)),
+        };
+        if let Err(error) = execution_receipt.validate() {
+            return Ok(SubmissionResult::error(format!(
+                "execution receipt validation failed: {}",
+                error
+            )));
+        }
+
+        let source_signal_hash = tool_receipt.source_signal_hash.clone().unwrap_or_default();
+        if source_signal_hash.is_empty() || !is_lower_hex_64(&source_signal_hash) {
+            return Ok(SubmissionResult::error(
+                "source signal hash missing or invalid in execution receipt".to_string(),
+            ));
+        }
+
+        let profile_hash = match deterministic_hash(&copy_profile) {
+            Ok(hash) => hash,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to hash copytrading profile: {}",
+                    error
+                )));
+            }
+        };
+
+        let execution_intent = A2aExecutionIntentContract {
+            execution_intent_id: Uuid::new_v4(),
+            intent_id,
+            source_signal_hash: source_signal_hash.clone(),
+            policy_hash: tool_receipt
+                .policy_hash
+                .clone()
+                .unwrap_or_else(|| compiled_policy.policy_hash.clone()),
+            profile_hash,
+            wallet_attestation_hash: tool_receipt
+                .wallet_attestation_hash
+                .clone()
+                .unwrap_or_default(),
+            expected_notional: request.notional,
+            expected_leverage: leverage,
+            created_at: Utc::now(),
+        };
+        if let Err(error) = execution_intent.validate() {
+            return Ok(SubmissionResult::error(format!(
+                "execution intent contract validation failed: {}",
+                error
+            )));
+        }
+
+        let proof_lineage_hash = match build_copytrade_proof_lineage_hash(
+            &source_signal_hash,
+            &execution_intent,
+            &execution_receipt,
+            None,
+            None,
+        ) {
+            Ok(hash) => hash,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to build proof lineage hash: {}",
+                    error
+                )));
+            }
+        };
+
+        let verification_backend = if settings
+            .verification_backend
+            .backend
+            .eq_ignore_ascii_case("eigencloud_primary")
+        {
+            VerificationBackend::EigencloudPrimary
+        } else {
+            VerificationBackend::SignedFallback
+        };
+        let verification_provider =
+            if verification_backend == VerificationBackend::EigencloudPrimary {
+                VerificationJobProvider::EigenCloud
+            } else {
+                VerificationJobProvider::EigenCompute
+            };
+
+        let auth_scheme = if settings
+            .verification_backend
+            .eigencloud_auth_scheme
+            .eq_ignore_ascii_case("api_key")
+        {
+            "api_key".to_string()
+        } else {
+            "bearer".to_string()
+        };
+        let credentials = VerificationJobCredentialRef {
+            provider: verification_provider,
+            secret_name: "eigencloud_auth_token".to_string(),
+            auth_scheme,
+        };
+        let verification_endpoint =
+            if verification_backend == VerificationBackend::EigencloudPrimary {
+                settings
+                    .verification_backend
+                    .eigencloud_endpoint
+                    .clone()
+                    .unwrap_or_else(|| "https://verify-sepolia.eigencloud.xyz".to_string())
+            } else {
+                settings
+                    .verification_backend
+                    .fallback_chain_path
+                    .as_ref()
+                    .map(|path| format!("file://{}", path.display()))
+                    .unwrap_or_else(|| "fallback://receipt-chain".to_string())
+            };
+        let verification_job = match create_eigen_verification_job(
+            verification_provider,
+            verification_endpoint.clone(),
+            proof_lineage_hash.clone(),
+            credentials,
+        ) {
+            Ok(job) => job,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to create verification job: {}",
+                    error
+                )));
+            }
+        };
+
+        let verification_record = VerificationRecord::new(
+            execution_receipt.receipt_id,
+            verification_backend,
+            format!("{}#job={}", verification_endpoint, verification_job.job_id),
+            VerificationStatus::Pending,
+        );
+
+        let mut audit_record = match IntentAuditRecord::from_artifacts(
+            request.agent_id,
+            user_id.to_string(),
+            &intent_envelope,
+            &execution_receipt,
+            Some(&verification_record),
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to build audit record: {}",
+                    error
+                )));
+            }
+        };
+
+        audit_record = match audit_record.with_copytrade_lineage(
+            Some(source_signal_hash.clone()),
+            None,
+            Vec::new(),
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to attach proof lineage: {}",
+                    error
+                )));
+            }
+        };
+
+        let Some(store) = self.store() else {
+            return Ok(SubmissionResult::error(
+                "intent audit store is not configured".to_string(),
+            ));
+        };
+        if let Err(error) = store.persist_intent_audit_record(&audit_record).await {
+            return Ok(SubmissionResult::error(format!(
+                "failed to persist audit record: {}",
+                error
+            )));
+        }
+
+        let mut verification_workspace_path: Option<String> = None;
+        if let Some(workspace) = self.workspace() {
+            if let Err(error) = workspace.persist_audit_record(&audit_record).await {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to persist workspace audit record: {}",
+                    error
+                )));
+            }
+            let verification_doc_path =
+                format!("audits/verifications/{}.json", verification_job.job_id);
+            let verification_doc = serde_json::json!({
+                "intent_id": intent_envelope.intent_id,
+                "receipt_id": execution_receipt.receipt_id,
+                "tool_receipt_id": tool_receipt.receipt_id,
+                "verification_record_id": verification_record.verification_id,
+                "verification_backend": settings.verification_backend.backend,
+                "verification_endpoint": verification_endpoint,
+                "verification_job": verification_job,
+                "proof_lineage_hash": proof_lineage_hash,
+                "source_signal_hash": source_signal_hash,
+                "created_at": Utc::now(),
+            });
+            let serialized = serde_json::to_string_pretty(&verification_doc)
+                .unwrap_or_else(|_| "{}".to_string());
+            if let Err(error) = workspace.write(&verification_doc_path, &serialized).await {
+                return Ok(SubmissionResult::error(format!(
+                    "failed to persist verification workspace doc: {}",
+                    error
+                )));
+            }
+            verification_workspace_path = Some(verification_doc_path);
+        }
+
+        let response = serde_json::json!({
+            "status": "queued",
+            "network": settings.hyperliquid_runtime.network,
+            "intent_id": intent_envelope.intent_id,
+            "tool_receipt_id": tool_receipt.receipt_id,
+            "receipt_id": execution_receipt.receipt_id,
+            "decision_hash": tool_receipt.decision_hash,
+            "policy_hash": tool_receipt.policy_hash,
+            "source_signal_hash": source_signal_hash,
+            "proof_lineage_hash": proof_lineage_hash,
+            "verification_record_id": verification_record.verification_id,
+            "verification_status": verification_record.status.as_str(),
+            "verification_job_id": verification_job.job_id,
+            "verification_workspace_path": verification_workspace_path,
+            "audit_workspace_path": audit_record.workspace_document_path(),
+            "chain_hash": audit_record.chain_hash,
+        });
+
+        Ok(SubmissionResult::response(format!(
+            "Attested vault strategy run accepted.\n```json\n{}\n```",
+            render_json_block(&response)
+        )))
+    }
+
+    async fn verify_receipt_for_user(
+        &self,
+        user_id: &str,
+        lookup: &str,
+    ) -> Result<SubmissionResult, Error> {
+        let Some(store) = self.store() else {
+            return Ok(SubmissionResult::error(
+                "Receipt verification is unavailable: store is not configured.".to_string(),
+            ));
+        };
+
+        let records = store.list_intent_audit_records(user_id, 200).await?;
+        if records.is_empty() {
+            return Ok(SubmissionResult::response(
+                "No receipt records found for this user.".to_string(),
+            ));
+        }
+
+        let record = if lookup.eq_ignore_ascii_case("latest") {
+            records.first()
+        } else if let Ok(uuid) = Uuid::parse_str(lookup) {
+            records.iter().find(|record| {
+                record.receipt_id == uuid
+                    || record.intent_id == uuid
+                    || record.verification_id == Some(uuid)
+            })
+        } else {
+            records
+                .iter()
+                .find(|record| record.chain_hash.eq_ignore_ascii_case(lookup))
+        };
+
+        let Some(record) = record else {
+            return Ok(SubmissionResult::error(format!(
+                "No receipt record matched '{}'. Try /verify latest or /receipts all.",
+                lookup
+            )));
+        };
+
+        let verification_status = record
+            .verification_status
+            .map(|status| status.as_str().to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let payload = serde_json::json!({
+            "intent_id": record.intent_id,
+            "receipt_id": record.receipt_id,
+            "verification_id": record.verification_id,
+            "verification_status": verification_status,
+            "signal_hash": record.signal_hash,
+            "intent_hash": record.intent_hash,
+            "receipt_hash": record.receipt_hash,
+            "verification_hash": record.verification_hash,
+            "settlement_hash": record.settlement_hash,
+            "chain_hash": record.chain_hash,
+            "workspace_path": record.workspace_path,
+            "created_at": record.created_at,
+        });
+
+        Ok(SubmissionResult::response(format!(
+            "Verification record:\n```json\n{}\n```",
+            render_json_block(&payload)
+        )))
+    }
+
+    async fn list_receipts_for_user(
+        &self,
+        user_id: &str,
+        selector: &str,
+    ) -> Result<SubmissionResult, Error> {
+        let Some(store) = self.store() else {
+            return Ok(SubmissionResult::error(
+                "Receipt listing is unavailable: store is not configured.".to_string(),
+            ));
+        };
+
+        let records = store.list_intent_audit_records(user_id, 200).await?;
+        if records.is_empty() {
+            return Ok(SubmissionResult::response(
+                "No receipt records found for this user.".to_string(),
+            ));
+        }
+
+        let filtered: Vec<&IntentAuditRecord> = if selector.eq_ignore_ascii_case("latest") {
+            records.first().into_iter().collect()
+        } else if selector.eq_ignore_ascii_case("all") || selector == "*" {
+            records.iter().collect()
+        } else if let Ok(agent_id) = Uuid::parse_str(selector) {
+            records
+                .iter()
+                .filter(|record| record.agent_id == Some(agent_id))
+                .collect()
+        } else {
+            return Ok(SubmissionResult::error(
+                "Usage: /receipts <agent-id|all|latest>".to_string(),
+            ));
+        };
+
+        if filtered.is_empty() {
+            return Ok(SubmissionResult::response(format!(
+                "No receipts matched selector '{}'.",
+                selector
+            )));
+        }
+
+        let mut lines = Vec::new();
+        lines.push("| intent_id | receipt_id | verification | chain |".to_string());
+        lines.push("| --- | --- | --- | --- |".to_string());
+
+        for record in filtered.iter().take(25) {
+            let verification_status = record
+                .verification_status
+                .map(|status| status.as_str().to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            lines.push(format!(
+                "| {} | {} | {} | {} |",
+                record.intent_id,
+                record.receipt_id,
+                verification_status,
+                short_hash(&record.chain_hash)
+            ));
+        }
+
+        Ok(SubmissionResult::response(format!(
+            "Receipts ({} shown):\n{}",
+            lines.len().saturating_sub(2),
+            lines.join("\n")
+        )))
+    }
+
+    async fn persist_settings_for_user(
+        &self,
+        user_id: &str,
+        settings: &Settings,
+    ) -> Result<(), Error> {
+        let Some(store) = self.store() else {
+            return Err(Error::Config(ConfigError::InvalidValue {
+                key: "settings.store".to_string(),
+                message: "Settings store is not configured.".to_string(),
+            }));
+        };
+
+        let map = settings.to_db_map();
+        store.set_all_settings(user_id, &map).await?;
+        Ok(())
+    }
+
+    async fn hyperclaw_request_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let base_url = effective_hyperclaw_base_url().ok_or_else(|| {
+            "HyperClaw bridge is not configured. Set HYPERCLAW_BASE_URL (or HYPERCLAW_BRIDGE_URL)."
+                .to_string()
+        })?;
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|error| format!("HyperClaw HTTP client init failed: {}", error))?;
+
+        let url = format!(
+            "{}/{}",
+            base_url.trim_end_matches('/'),
+            path.trim_start_matches('/')
+        );
+        let mut request = client.request(method, &url).json(&payload);
+        if let Some(key) = effective_hyperclaw_api_key() {
+            request = request
+                .header("x-api-key", &key)
+                .header("authorization", format!("Bearer {}", key));
+        }
+
+        let response = request
+            .send()
+            .await
+            .map_err(|error| format!("HyperClaw request failed: {}", error))?;
+        let status = response.status();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| format!("HyperClaw response read failed: {}", error))?;
+        let parsed_json = serde_json::from_slice::<Value>(&body).ok();
+        let body_text = String::from_utf8_lossy(&body).trim().to_string();
+
+        if !status.is_success() {
+            let detail = parsed_json
+                .as_ref()
+                .and_then(|value| value.get("error"))
+                .and_then(|value| value.as_str())
+                .map(|value| value.to_string())
+                .or_else(|| {
+                    if body_text.is_empty() {
+                        None
+                    } else {
+                        Some(body_text.clone())
+                    }
+                })
+                .unwrap_or_else(|| "Unknown bridge error".to_string());
+            return Err(format!(
+                "HyperClaw request to {} returned HTTP {}: {}",
+                path,
+                status.as_u16(),
+                detail
+            ));
+        }
+
+        if let Some(json) = parsed_json {
+            return Ok(json);
+        }
+
+        Ok(serde_json::json!({
+            "raw": body_text,
+            "status": status.as_u16(),
+        }))
+    }
+
+    async fn hyperclaw_post_json(&self, path: &str, payload: Value) -> Result<Value, String> {
+        self.hyperclaw_request_json(reqwest::Method::POST, path, payload)
+            .await
+    }
+
+    async fn hyperclaw_patch_json(&self, path: &str, payload: Value) -> Result<Value, String> {
+        self.hyperclaw_request_json(reqwest::Method::PATCH, path, payload)
+            .await
+    }
+
+    async fn render_funding_status_for_user(&self, user_id: &str) -> Result<String, Error> {
+        let settings = self.load_settings_for_user(user_id).await;
+        let runtime = &settings.hyperliquid_runtime;
+        let wallet = &settings.wallet_vault_policy;
+        let connector_status = self.render_connector_status_for_user(user_id).await;
+        let bridge_status = match self
+            .hyperclaw_post_json("/api/fund", serde_json::json!({ "action": "status" }))
+            .await
+        {
+            Ok(response) => render_json_block(&response),
+            Err(error) => format!("bridge status unavailable: {}", error),
+        };
+
+        Ok(format!(
+            "## Funding\n\n\
+             | Field | Value |\n\
+             | --- | --- |\n\
+             | Runtime network | {} |\n\
+             | Operator wallet | {} |\n\
+             | User wallet | {} |\n\
+             | Bridge status | `{}` |\n\n\
+             HyperClaw `/api/fund` status:\n\
+             ```json\n\
+             {}\n\
+             ```\n\n\
+             Commands:\n\
+             - `/funding provision <agent-id> <usd> [--no-auto-activate]`\n\
+             - `/funding fund <agent-id> <usd> [--no-auto-activate]`\n\
+             - `/funding agent-balance <agent-id> [--include-pnl]`\n\
+             - `/funding operator-balance`\n\
+             - `{}  # allow mainnet override for mutating actions`\n\n\
+             {}",
+            runtime.network,
+            mask_hex_address(wallet.operator_wallet_address.as_deref()),
+            mask_hex_address(wallet.user_wallet_address.as_deref()),
+            if bridge_status.starts_with("bridge status unavailable") {
+                "degraded"
+            } else {
+                "healthy"
+            },
+            bridge_status,
+            MAINNET_OVERRIDE_FLAG,
+            connector_status
+        ))
+    }
+
+    async fn handle_funding_command(
+        &self,
+        user_id: &str,
+        args: &[String],
+    ) -> Result<SubmissionResult, Error> {
+        let allow_mainnet = has_flag(args, MAINNET_OVERRIDE_FLAG);
+        let without_mainnet = strip_flag(args, MAINNET_OVERRIDE_FLAG);
+        if without_mainnet.is_empty() || without_mainnet[0].eq_ignore_ascii_case("status") {
+            return Ok(SubmissionResult::response(
+                self.render_funding_status_for_user(user_id).await?,
+            ));
+        }
+
+        let subcommand = without_mainnet[0].to_ascii_lowercase();
+        let settings = self.load_settings_for_user(user_id).await;
+
+        match subcommand.as_str() {
+            "provision" | "fund" => {
+                if let Some(error) = testnet_guard_error(
+                    &settings.hyperliquid_runtime.network,
+                    allow_mainnet,
+                    "Funding mutation",
+                ) {
+                    return Ok(SubmissionResult::error(error));
+                }
+
+                let clean_args = strip_flag(&without_mainnet, AUTO_ACTIVATE_DISABLE_FLAG);
+                if clean_args.len() < 3 {
+                    return Ok(SubmissionResult::error(
+                        "Usage: /funding <provision|fund> <agent-id> <usd> [--no-auto-activate] [--allow-mainnet]",
+                    ));
+                }
+
+                let agent_id = clean_args[1].trim();
+                if agent_id.is_empty() {
+                    return Ok(SubmissionResult::error("agent-id cannot be empty."));
+                }
+                let amount = match parse_positive_usd_amount(&clean_args[2]) {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+                let auto_activate = !has_flag(args, AUTO_ACTIVATE_DISABLE_FLAG);
+
+                let payload = serde_json::json!({
+                    "action": subcommand,
+                    "agentId": agent_id,
+                    "amount": amount,
+                    "autoActivate": auto_activate,
+                });
+                let response = match self.hyperclaw_post_json("/api/fund", payload).await {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+
+                Ok(SubmissionResult::response(format!(
+                    "Funding action `{}` completed.\n```json\n{}\n```",
+                    subcommand,
+                    render_json_block(&response)
+                )))
+            }
+            "agent-balance" => {
+                let include_pnl = has_flag(&without_mainnet, INCLUDE_PNL_FLAG);
+                let clean_args = strip_flag(&without_mainnet, INCLUDE_PNL_FLAG);
+                if clean_args.len() < 2 {
+                    return Ok(SubmissionResult::error(
+                        "Usage: /funding agent-balance <agent-id> [--include-pnl]",
+                    ));
+                }
+                let agent_id = clean_args[1].trim();
+                if agent_id.is_empty() {
+                    return Ok(SubmissionResult::error("agent-id cannot be empty."));
+                }
+
+                let payload = serde_json::json!({
+                    "action": "agent-balance",
+                    "agentId": agent_id,
+                    "includePnl": include_pnl,
+                });
+                let response = match self.hyperclaw_post_json("/api/fund", payload).await {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+
+                Ok(SubmissionResult::response(format!(
+                    "Agent balance response:\n```json\n{}\n```",
+                    render_json_block(&response)
+                )))
+            }
+            "operator-balance" => {
+                let response = match self
+                    .hyperclaw_post_json(
+                        "/api/fund",
+                        serde_json::json!({
+                            "action": "operator-balance",
+                        }),
+                    )
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+
+                Ok(SubmissionResult::response(format!(
+                    "Operator balance response:\n```json\n{}\n```",
+                    render_json_block(&response)
+                )))
+            }
+            _ => Ok(SubmissionResult::error(
+                "Usage: /funding [status|provision|fund|agent-balance|operator-balance] ...",
+            )),
+        }
+    }
+
+    async fn handle_vault_command(
+        &self,
+        user_id: &str,
+        args: &[String],
+    ) -> Result<SubmissionResult, Error> {
+        let allow_mainnet = has_flag(args, MAINNET_OVERRIDE_FLAG);
+        let without_mainnet = strip_flag(args, MAINNET_OVERRIDE_FLAG);
+        if without_mainnet.is_empty() || without_mainnet[0].eq_ignore_ascii_case("status") {
+            return Ok(SubmissionResult::response(
+                self.render_vault_status_for_user(user_id).await?,
+            ));
+        }
+
+        let subcommand = without_mainnet[0].to_ascii_lowercase();
+        let settings = self.load_settings_for_user(user_id).await;
+
+        match subcommand.as_str() {
+            "run" | "execute" => {
+                self.execute_vault_strategy_for_user(user_id, &without_mainnet)
+                    .await
+            }
+            "create" | "open" => {
+                if let Some(error) = testnet_guard_error(
+                    &settings.hyperliquid_runtime.network,
+                    allow_mainnet,
+                    "Vault creation",
+                ) {
+                    return Ok(SubmissionResult::error(error));
+                }
+                if without_mainnet.len() < 2 {
+                    return Ok(SubmissionResult::error(
+                        "Usage: /vault create <agent-id> [--allow-mainnet]",
+                    ));
+                }
+                let agent_id = without_mainnet[1].trim();
+                if agent_id.is_empty() {
+                    return Ok(SubmissionResult::error("agent-id cannot be empty."));
+                }
+
+                let response = match self
+                    .hyperclaw_patch_json(
+                        &format!("/api/agents/{}", agent_id),
+                        serde_json::json!({
+                            "vaultSocial": {
+                                "isOpenVault": true,
+                                "agentPostsTrades": true,
+                                "allowDiscussion": true,
+                                "agentRespondsToQuestions": true
+                            }
+                        }),
+                    )
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+
+                Ok(SubmissionResult::response(format!(
+                    "Vault create/open action completed for agent `{}`.\n```json\n{}\n```",
+                    agent_id,
+                    render_json_block(&response)
+                )))
+            }
+            "deposit" | "withdraw" => {
+                if let Some(error) = testnet_guard_error(
+                    &settings.hyperliquid_runtime.network,
+                    allow_mainnet,
+                    "Vault fund mutation",
+                ) {
+                    return Ok(SubmissionResult::error(error));
+                }
+                if without_mainnet.len() < 2 {
+                    return Ok(SubmissionResult::error(
+                        "Usage: /vault <deposit|withdraw> <usd> [vault-address] [--allow-mainnet]",
+                    ));
+                }
+
+                let amount = match parse_positive_usd_amount(&without_mainnet[1]) {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+                let vault_address = if without_mainnet.len() >= 3 {
+                    without_mainnet[2].trim().to_string()
+                } else {
+                    settings
+                        .wallet_vault_policy
+                        .vault_address
+                        .clone()
+                        .unwrap_or_default()
+                };
+                if vault_address.is_empty() {
+                    return Ok(SubmissionResult::error(
+                        "Vault address is required. Provide it directly or configure wallet_vault_policy.vault_address.",
+                    ));
+                }
+                if !is_hex_wallet_address(&vault_address) {
+                    return Ok(SubmissionResult::error(
+                        "Vault address must be a 0x-prefixed 40-hex address.",
+                    ));
+                }
+
+                let response = match self
+                    .hyperclaw_post_json(
+                        "/api/fund",
+                        serde_json::json!({
+                            "action": subcommand,
+                            "vaultAddress": vault_address,
+                            "amount": amount,
+                        }),
+                    )
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => return Ok(SubmissionResult::error(error)),
+                };
+
+                Ok(SubmissionResult::response(format!(
+                    "Vault `{}` action completed.\n```json\n{}\n```",
+                    subcommand,
+                    render_json_block(&response)
+                )))
+            }
+            "set-address" => {
+                if without_mainnet.len() < 2 {
+                    return Ok(SubmissionResult::error("Usage: /vault set-address <0x...>"));
+                }
+                let address = without_mainnet[1].trim();
+                if !is_hex_wallet_address(address) {
+                    return Ok(SubmissionResult::error(
+                        "Vault address must be a 0x-prefixed 40-hex address.",
+                    ));
+                }
+
+                let mut updated = settings;
+                updated
+                    .set("wallet_vault_policy.vault_address", address)
+                    .map_err(|message| {
+                        Error::Config(ConfigError::InvalidValue {
+                            key: "wallet_vault_policy.vault_address".to_string(),
+                            message,
+                        })
+                    })?;
+                self.persist_settings_for_user(user_id, &updated).await?;
+
+                Ok(SubmissionResult::response(format!(
+                    "Vault address updated: {}",
+                    mask_hex_address(Some(address))
+                )))
+            }
+            _ => Ok(SubmissionResult::error(
+                "Usage: /vault [status|run|create|deposit|withdraw|set-address] ...",
+            )),
+        }
+    }
+
     /// Handle system commands that bypass thread-state checks entirely.
     pub(super) async fn handle_system_command(
         &self,
@@ -1026,13 +2373,13 @@ impl Agent {
                 "LiquidClaw:\n",
                 "  /positions        Show positions workflow\n",
                 "  /exposure         Show exposure workflow\n",
-                "  /funding          Show funding workflow\n",
-                "  /vault            Show vault workflow\n",
+                "  /funding ...      Funding actions (status/provision/fund/balance)\n",
+                "  /vault ...        Vault actions (status/run/create/deposit/withdraw)\n",
                 "  /risk             Show risk workflow\n",
                 "  /pause-agent      Pause trading workflow\n",
                 "  /resume-agent     Resume trading workflow\n",
-                "  /verify <id>      Verify a receipt\n",
-                "  /receipts <id>    List receipts for an agent\n",
+                "  /verify <id>      Show verification/audit record (id or latest)\n",
+                "  /receipts <id>    List receipts (agent-id, all, or latest)\n",
                 "  /copy-policy ...  Compile deterministic copytrading checks\n",
                 "  /copy-status      Show mirrored PnL/fee attribution summary\n",
                 "  /connectors       Show HyperClaw + Hyperliquid connector health\n",
@@ -1135,13 +2482,9 @@ impl Agent {
                 "Exposure workflow is available. Live exposure aggregation is pending.",
             )),
 
-            "funding" => Ok(SubmissionResult::response(
-                "Funding workflow is available. Live funding-rate integration is pending.",
-            )),
+            "funding" => self.handle_funding_command(user_id, args).await,
 
-            "vault" => Ok(SubmissionResult::response(
-                self.render_vault_status_for_user(user_id).await?,
-            )),
+            "vault" => self.handle_vault_command(user_id, args).await,
 
             "risk" => Ok(SubmissionResult::response(
                 self.render_risk_status_for_user(user_id).await?,
@@ -1156,23 +2499,13 @@ impl Agent {
             )),
 
             "verify" => {
-                let Some(receipt_id) = args.first() else {
-                    return Ok(SubmissionResult::error("Usage: /verify <receipt-id>"));
-                };
-                Ok(SubmissionResult::response(format!(
-                    "Verify workflow queued for receipt {}. Verification backend integration is pending.",
-                    receipt_id
-                )))
+                let lookup = args.first().map(|value| value.as_str()).unwrap_or("latest");
+                self.verify_receipt_for_user(user_id, lookup).await
             }
 
             "receipts" => {
-                let Some(agent_id) = args.first() else {
-                    return Ok(SubmissionResult::error("Usage: /receipts <agent-id>"));
-                };
-                Ok(SubmissionResult::response(format!(
-                    "Receipts workflow queued for agent {}. Receipt index integration is pending.",
-                    agent_id
-                )))
+                let selector = args.first().map(|value| value.as_str()).unwrap_or("latest");
+                self.list_receipts_for_user(user_id, selector).await
             }
 
             "copy-policy" => {
@@ -1232,8 +2565,9 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonicalize_system_command_name, command_suggestions, levenshtein_distance,
-        mask_hex_address, unknown_command_message,
+        canonicalize_system_command_name, command_suggestions, is_hex_wallet_address,
+        is_lower_hex_64, levenshtein_distance, mask_hex_address, parse_positive_usd_amount,
+        parse_vault_run_args, testnet_guard_error, unknown_command_message,
     };
 
     #[test]
@@ -1287,5 +2621,84 @@ mod tests {
             "0x1234...5678"
         );
         assert_eq!(mask_hex_address(Some("abc")), "abc");
+    }
+
+    #[test]
+    fn test_parse_positive_usd_amount() {
+        assert_eq!(parse_positive_usd_amount("10").unwrap(), "10");
+        assert_eq!(parse_positive_usd_amount("1.234500").unwrap(), "1.2345");
+        assert!(parse_positive_usd_amount("0").is_err());
+        assert!(parse_positive_usd_amount("-1").is_err());
+        assert!(parse_positive_usd_amount("1.1234567").is_err());
+    }
+
+    #[test]
+    fn test_is_hex_wallet_address() {
+        assert!(is_hex_wallet_address(
+            "0x1234567890abcdef1234567890abcdef12345678"
+        ));
+        assert!(is_hex_wallet_address(
+            "0x1234567890ABCDEF1234567890abcdef12345678"
+        ));
+        assert!(!is_hex_wallet_address("0x1234"));
+        assert!(!is_hex_wallet_address(
+            "1234567890abcdef1234567890abcdef12345678"
+        ));
+    }
+
+    #[test]
+    fn test_testnet_guard_error() {
+        assert!(testnet_guard_error("testnet", false, "op").is_none());
+        assert!(testnet_guard_error("mainnet", true, "op").is_none());
+
+        let err = testnet_guard_error("mainnet", false, "op").unwrap();
+        assert!(err.contains("op is blocked"));
+        assert!(err.contains("--allow-mainnet"));
+    }
+
+    #[test]
+    fn test_is_lower_hex_64() {
+        assert!(is_lower_hex_64(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!is_lower_hex_64(
+            "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!is_lower_hex_64("abcd"));
+    }
+
+    #[test]
+    fn test_parse_vault_run_args_with_required_fields() {
+        let args = vec![
+            "run".to_string(),
+            "BTC-USD".to_string(),
+            "buy".to_string(),
+            "250".to_string(),
+            "50000".to_string(),
+            "--attestation".to_string(),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+        ];
+
+        let parsed = parse_vault_run_args(&args).unwrap();
+        assert_eq!(parsed.symbol, "BTC-USD");
+        assert_eq!(parsed.side, "buy");
+        assert_eq!(parsed.notional.normalize().to_string(), "250");
+        assert_eq!(parsed.price_ref.normalize().to_string(), "50000");
+        assert_eq!(parsed.mode, "paper");
+        assert!(!parsed.live_policy_gate);
+    }
+
+    #[test]
+    fn test_parse_vault_run_args_requires_attestation() {
+        let args = vec![
+            "run".to_string(),
+            "BTC-USD".to_string(),
+            "buy".to_string(),
+            "250".to_string(),
+            "50000".to_string(),
+        ];
+
+        let err = parse_vault_run_args(&args).unwrap_err();
+        assert!(err.contains("attested execution requires --attestation"));
     }
 }

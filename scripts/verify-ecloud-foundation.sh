@@ -55,6 +55,19 @@ require_not_placeholder() {
   fi
 }
 
+require_supported_minimax_model() {
+  local model="${ANTHROPIC_MODEL:-}"
+  case "${model}" in
+    MiniMax-M2.5|MiniMax-M2.5-highspeed|MiniMax-M2.1|MiniMax-M2.1-highspeed|MiniMax-M2)
+      ;;
+    *)
+      echo "[FAIL] unsupported MiniMax model in ANTHROPIC_MODEL: ${model}" >&2
+      echo "[FAIL] supported values: MiniMax-M2.5, MiniMax-M2.5-highspeed, MiniMax-M2.1, MiniMax-M2.1-highspeed, MiniMax-M2" >&2
+      failures=$((failures + 1))
+      ;;
+  esac
+}
+
 require_non_empty DATABASE_BACKEND
 if [[ "${DATABASE_BACKEND}" == "libsql" || "${DATABASE_BACKEND}" == "turso" || "${DATABASE_BACKEND}" == "sqlite" ]]; then
   require_non_empty LIBSQL_PATH
@@ -63,6 +76,19 @@ else
 fi
 
 require_non_empty LLM_BACKEND
+case "${LLM_BACKEND}" in
+  anthropic)
+    require_non_empty ANTHROPIC_API_KEY
+    require_non_empty ANTHROPIC_BASE_URL
+    require_non_empty ANTHROPIC_MODEL
+    if [[ "${ANTHROPIC_BASE_URL}" != "https://api.minimax.io/anthropic" ]]; then
+      echo "[FAIL] ANTHROPIC_BASE_URL must be https://api.minimax.io/anthropic for production MiniMax deployment" >&2
+      failures=$((failures + 1))
+    else
+      require_supported_minimax_model
+    fi
+    ;;
+esac
 require_non_empty GATEWAY_AUTH_TOKEN
 require_non_empty HYPERLIQUID_NETWORK
 require_non_empty HYPERLIQUID_PAPER_LIVE_POLICY
@@ -116,6 +142,9 @@ require_non_empty VERIFICATION_FALLBACK_CHAIN_PATH
 
 require_not_placeholder GATEWAY_AUTH_TOKEN liquidclaw-tee-access-token
 require_not_placeholder EIGENCLOUD_AUTH_TOKEN replace-with-eigencloud-token
+if [[ "${LLM_BACKEND}" == "anthropic" ]]; then
+  require_not_placeholder ANTHROPIC_API_KEY replace-with-minimax-api-key
+fi
 
 if (( failures > 0 )); then
   echo "ecloud foundation verification failed with ${failures} issue(s)" >&2

@@ -71,6 +71,7 @@ pub struct OpenAiDirectConfig {
 pub struct AnthropicDirectConfig {
     pub api_key: SecretString,
     pub model: String,
+    pub base_url: Option<String>,
 }
 
 /// Configuration for local Ollama.
@@ -269,7 +270,9 @@ impl LlmConfig {
         let openai = if backend == LlmBackend::OpenAi {
             // API key may be injected later from encrypted secrets after DB init.
             let api_key = optional_env("OPENAI_API_KEY")?.map(SecretString::from);
-            let model = optional_env("OPENAI_MODEL")?.unwrap_or_else(|| "gpt-4o".to_string());
+            let model = optional_env("OPENAI_MODEL")?
+                .or_else(|| settings.selected_model.clone())
+                .unwrap_or_else(|| "gpt-4o".to_string());
             api_key.map(|api_key| OpenAiDirectConfig { api_key, model })
         } else {
             None
@@ -279,8 +282,14 @@ impl LlmConfig {
             // API key may be injected later from encrypted secrets after DB init.
             let api_key = optional_env("ANTHROPIC_API_KEY")?.map(SecretString::from);
             let model = optional_env("ANTHROPIC_MODEL")?
+                .or_else(|| settings.selected_model.clone())
                 .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
-            api_key.map(|api_key| AnthropicDirectConfig { api_key, model })
+            let base_url = optional_env("ANTHROPIC_BASE_URL")?;
+            api_key.map(|api_key| AnthropicDirectConfig {
+                api_key,
+                model,
+                base_url,
+            })
         } else {
             None
         };
@@ -378,6 +387,25 @@ mod tests {
         }
     }
 
+    fn clear_openai_env() {
+        // SAFETY: Only called under ENV_MUTEX in tests.
+        unsafe {
+            std::env::remove_var("LLM_BACKEND");
+            std::env::remove_var("OPENAI_MODEL");
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    fn clear_anthropic_env() {
+        // SAFETY: Only called under ENV_MUTEX in tests.
+        unsafe {
+            std::env::remove_var("LLM_BACKEND");
+            std::env::remove_var("ANTHROPIC_MODEL");
+            std::env::remove_var("ANTHROPIC_API_KEY");
+            std::env::remove_var("ANTHROPIC_BASE_URL");
+        }
+    }
+
     #[test]
     fn openai_compatible_uses_selected_model_when_llm_model_unset() {
         let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
@@ -467,6 +495,146 @@ mod tests {
         // SAFETY: Under ENV_MUTEX.
         unsafe {
             std::env::remove_var("OLLAMA_MODEL");
+        }
+    }
+
+    #[test]
+    fn openai_uses_selected_model_when_openai_model_unset() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_openai_env();
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::set_var("OPENAI_API_KEY", "test-openai-key");
+        }
+
+        let settings = Settings {
+            llm_backend: Some("openai".to_string()),
+            selected_model: Some("gpt-5".to_string()),
+            ..Default::default()
+        };
+
+        let cfg = LlmConfig::resolve(&settings).expect("resolve should succeed");
+        let openai = cfg.openai.expect("openai config should be present");
+
+        assert_eq!(openai.model, "gpt-5");
+
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[test]
+    fn openai_model_env_overrides_selected_model() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_openai_env();
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::set_var("OPENAI_API_KEY", "test-openai-key");
+            std::env::set_var("OPENAI_MODEL", "gpt-4o-mini");
+        }
+
+        let settings = Settings {
+            llm_backend: Some("openai".to_string()),
+            selected_model: Some("gpt-5".to_string()),
+            ..Default::default()
+        };
+
+        let cfg = LlmConfig::resolve(&settings).expect("resolve should succeed");
+        let openai = cfg.openai.expect("openai config should be present");
+
+        assert_eq!(openai.model, "gpt-4o-mini");
+
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::remove_var("OPENAI_MODEL");
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[test]
+    fn anthropic_uses_selected_model_when_anthropic_model_unset() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_anthropic_env();
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "test-anthropic-key");
+        }
+
+        let settings = Settings {
+            llm_backend: Some("anthropic".to_string()),
+            selected_model: Some("claude-opus-4-20250514".to_string()),
+            ..Default::default()
+        };
+
+        let cfg = LlmConfig::resolve(&settings).expect("resolve should succeed");
+        let anthropic = cfg.anthropic.expect("anthropic config should be present");
+
+        assert_eq!(anthropic.model, "claude-opus-4-20250514");
+
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
+    }
+
+    #[test]
+    fn anthropic_model_env_overrides_selected_model() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_anthropic_env();
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "test-anthropic-key");
+            std::env::set_var("ANTHROPIC_MODEL", "claude-sonnet-4-20250514");
+        }
+
+        let settings = Settings {
+            llm_backend: Some("anthropic".to_string()),
+            selected_model: Some("claude-opus-4-20250514".to_string()),
+            ..Default::default()
+        };
+
+        let cfg = LlmConfig::resolve(&settings).expect("resolve should succeed");
+        let anthropic = cfg.anthropic.expect("anthropic config should be present");
+
+        assert_eq!(anthropic.model, "claude-sonnet-4-20250514");
+
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::remove_var("ANTHROPIC_MODEL");
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
+    }
+
+    #[test]
+    fn anthropic_base_url_env_is_applied() {
+        let _guard = ENV_MUTEX.lock().expect("env mutex poisoned");
+        clear_anthropic_env();
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "test-anthropic-key");
+            std::env::set_var("ANTHROPIC_BASE_URL", "https://api.minimax.io/anthropic");
+        }
+
+        let settings = Settings {
+            llm_backend: Some("anthropic".to_string()),
+            selected_model: Some("MiniMax-M2.5".to_string()),
+            ..Default::default()
+        };
+
+        let cfg = LlmConfig::resolve(&settings).expect("resolve should succeed");
+        let anthropic = cfg.anthropic.expect("anthropic config should be present");
+
+        assert_eq!(
+            anthropic.base_url.as_deref(),
+            Some("https://api.minimax.io/anthropic")
+        );
+        assert_eq!(anthropic.model, "MiniMax-M2.5");
+
+        // SAFETY: Under ENV_MUTEX.
+        unsafe {
+            std::env::remove_var("ANTHROPIC_BASE_URL");
+            std::env::remove_var("ANTHROPIC_API_KEY");
         }
     }
 }

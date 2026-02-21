@@ -32,15 +32,34 @@ npx liquidclaw <command>
 
 - `DATABASE_BACKEND=libsql`
 - `LIBSQL_PATH=~/.liquidclaw/liquidclaw.db`
+- `LLM_BACKEND=anthropic`
+- `ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic`
+- `ANTHROPIC_MODEL=MiniMax-M2.5`
 - Gateway enabled and frontdoor enabled
 - `VERIFICATION_BACKEND=eigencloud_primary`
 - `VERIFICATION_FALLBACK_ENABLED=true`
+- `VERIFICATION_FALLBACK_SIGNING_KEY_ID=liquidclaw-local-fallback-v1`
+- `VERIFICATION_FALLBACK_CHAIN_PATH=~/.liquidclaw/receipts/receipt-chain.ndjson`
 - `HYPERLIQUID_PAPER_LIVE_POLICY=paper_only`
+- `HYPERLIQUID_CUSTODY_MODE=operator_wallet`
+- `HYPERLIQUID_OPERATOR_WALLET_ADDRESS=0x000...0001` (safe placeholder)
+- `HYPERLIQUID_VAULT_ADDRESS=0x000...0002` (safe placeholder)
+- `HYPERLIQUID_MAX_POSITION_SIZE_USD=1000`
+- `HYPERLIQUID_LEVERAGE_CAP=2`
+- `HYPERLIQUID_KILL_SWITCH_ENABLED=true`
+- `HYPERLIQUID_KILL_SWITCH_BEHAVIOR=pause_agent`
 
 Required input:
 
 - `EIGENCLOUD_ENDPOINT`
 - `EIGENCLOUD_AUTH_TOKEN` unless `EIGENCLOUD_AUTH_SCHEME=none`
+
+Optional MiniMax overrides:
+
+- `--anthropic-api-key`
+- `--anthropic-model`
+- `--anthropic-base-url`
+- `--llm-backend` (defaults to `anthropic`)
 
 ## Binary resolution strategy
 
