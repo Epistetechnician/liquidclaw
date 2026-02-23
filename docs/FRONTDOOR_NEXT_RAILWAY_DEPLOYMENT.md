@@ -9,7 +9,7 @@ Deploy a user-facing frontdoor separately from the LiquidClaw runtime while keep
 Flow:
 
 1. User connects EVM wallet.
-2. User authenticates with Privy SIWE.
+2. User authenticates with Privy wallet login/connect.
 3. User signs launch challenge.
 4. User submits mandatory risk/runtime configuration.
 5. Frontdoor polls session status.
@@ -54,6 +54,69 @@ Gateway service (already required for frontdoor backend):
    - start command `npm run start`
 4. Configure required env vars listed above.
 5. Deploy.
+
+## Railway + eCloud Unison Deployment
+
+Use the operator script from repository root:
+
+```bash
+./scripts/deploy-railway-ecloud-unison.sh --env-file .env.ecloud
+```
+
+The script performs, in order:
+
+1. Links `frontdoor-next` to the target Railway project/service.
+2. Creates the Railway service if missing (`RAILWAY_SERVICE_NAME`, default `liquidclaw-frontdoor-next`).
+3. Sets Railway runtime envs for frontdoor:
+   - `LIQUIDCLAW_GATEWAY_BASE_URL`
+   - `NEXT_PUBLIC_PRIVY_APP_ID`
+   - `NEXT_PUBLIC_PRIVY_CLIENT_ID` (if set)
+   - `NEXT_PUBLIC_FRONTDOOR_DEFAULT_NETWORK`
+   - `LIQUIDCLAW_DEPLOY_VERSION` (git SHA marker)
+4. Deploys the Railway service (`railway up --detach`).
+5. Pings Railway and eCloud health endpoints and fails fast on unhealthy responses.
+
+### Unison script env contract
+
+Required:
+
+- `RAILWAY_PROJECT_ID`
+- `GATEWAY_FRONTDOOR_PRIVY_APP_ID` (or `RAILWAY_NEXT_PUBLIC_PRIVY_APP_ID`)
+- One of:
+  - `UNISON_GATEWAY_BASE_URL`
+  - `ECLOUD_GATEWAY_BASE_URL`
+  - `LIQUIDCLAW_GATEWAY_BASE_URL`
+  - `ECLOUD_APP_ID` (script derives `http://<instance-ip>:<port>`)
+
+Optional:
+
+- `RAILWAY_SERVICE_NAME` (default: `liquidclaw-frontdoor-next`)
+- `RAILWAY_ENVIRONMENT_NAME` (default: `production`)
+- `RAILWAY_WORKSPACE`
+- `RAILWAY_NEXT_PUBLIC_PRIVY_CLIENT_ID`
+- `RAILWAY_FRONTDOOR_DEFAULT_NETWORK` (default: `HYPERLIQUID_NETWORK` or `testnet`)
+- `UNISON_RELEASE_VERSION`
+- `ECLOUD_ENV` (default: `sepolia`)
+- `ECLOUD_GATEWAY_PORT` (default: `3000`)
+- `ECLOUD_APP_ID` / `LIQUIDCLAW_ECLOUD_APP_ID` for status checks
+
+Ping-only mode:
+
+```bash
+./scripts/deploy-railway-ecloud-unison.sh --env-file .env.ecloud --ping-only
+```
+
+Skip eCloud HTTP check (still checks app running when `ECLOUD_APP_ID` is set):
+
+```bash
+./scripts/deploy-railway-ecloud-unison.sh --env-file .env.ecloud --skip-ecloud-http-ping
+```
+
+Standalone ping script:
+
+```bash
+./scripts/ping-production-deployment.sh --env-file .env.ecloud
+```
 
 ## Local Validation Commands
 

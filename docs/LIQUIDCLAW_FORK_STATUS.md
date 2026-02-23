@@ -231,6 +231,16 @@ Treat that PRD as the authoritative implementation document for Hyperliquid-nati
   - `.env.ecloud` contains placeholder values for `GATEWAY_AUTH_TOKEN` and `EIGENCLOUD_AUTH_TOKEN`
   - Demo production promotion remains blocked until both are replaced
 
+## Railway + eCloud unison deployment update (2026-02-23)
+
+- Added `scripts/deploy-railway-ecloud-unison.sh` to:
+  - link/create Railway frontdoor service
+  - inject frontdoor runtime env wiring toward eCloud gateway
+  - deploy Railway service
+  - run strict post-deploy Railway/eCloud health pings
+- Added `scripts/ping-production-deployment.sh` for standalone production endpoint ping checks.
+- Updated `docs/FRONTDOOR_NEXT_RAILWAY_DEPLOYMENT.md` with the unison deploy env contract and command path.
+
 ## Hyperliquid-native work to layer next
 
 1. Add Hyperliquid-first account/trading configuration into onboarding prompts.

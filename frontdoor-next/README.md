@@ -5,7 +5,7 @@ Standalone Next.js frontdoor for wallet-authenticated enclave launch.
 ## Purpose
 
 - Host a user-facing entrypoint separately from the core LiquidClaw gateway.
-- Require wallet connect + Privy SIWE auth before launch.
+- Require wallet connect + Privy authentication before launch.
 - Collect mandatory runtime/risk settings.
 - Start per-user enclave provisioning via existing gateway frontdoor APIs.
 - Poll provisioning state and redirect users to their dedicated gateway URL when ready.
@@ -46,3 +46,9 @@ npm run build
 - `NEXT_PUBLIC_FRONTDOOR_DEFAULT_NETWORK` (optional)
 
 Deploy root directory: `frontdoor-next`
+
+## Privy wallet troubleshooting
+
+- `Cannot redefine property: ethereum` is an injected-wallet extension conflict (`window.ethereum` ownership). Run a single active EVM wallet extension for this domain.
+- Ensure the current deployment domain (for example `*.up.railway.app`) is allowlisted in Privy app settings.
+- Ensure the wallet is connected in Privy before submitting launch.

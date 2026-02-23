@@ -1,6 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  PrivyProvider,
+  useIdentityToken,
+  usePrivy,
+  useWallets
+} from "@privy-io/react-auth";
+import type { ConnectedWallet } from "@privy-io/react-auth";
 
 import {
   defaultFormState,
@@ -11,8 +18,7 @@ import {
   fetchJson,
   parseChainId,
   requiredChainIdForHost,
-  sanitizeRedirectUrl,
-  toHexUtf8
+  sanitizeRedirectUrl
 } from "@/lib/frontdoor-client-utils";
 import type {
   BootstrapResponse,
@@ -28,49 +34,7 @@ type EthRequestArguments = {
 };
 
 type EthereumProvider = {
-  isMetaMask?: boolean;
-  isCoinbaseWallet?: boolean;
-  isBraveWallet?: boolean;
   request: (args: EthRequestArguments) => Promise<unknown>;
-};
-
-declare global {
-  interface Window {
-    ethereum?: EthereumProvider;
-  }
-}
-
-type PrivyClient = {
-  initialize: () => Promise<void>;
-  user: {
-    get: () => Promise<{ user?: PrivyUser } | null>;
-  };
-  auth: {
-    logout: () => Promise<void>;
-    siwe: {
-      init: (
-        wallet: Record<string, string | undefined>,
-        domain: string,
-        uri: string
-      ) => Promise<{ message: string }>;
-      loginWithSiwe: (
-        signature: string,
-        wallet: Record<string, string | undefined>,
-        message: string
-      ) => Promise<{ user?: PrivyUser }>;
-    };
-  };
-  getIdentityToken: () => Promise<string | null>;
-  getAccessToken: () => Promise<string | null>;
-};
-
-type PrivyUser = {
-  id?: string;
-  linked_accounts?: Array<{
-    type?: string;
-    chain_type?: string;
-    address?: string;
-  }>;
 };
 
 type LoaderTone = "ok" | "warn";
@@ -89,6 +53,43 @@ const PRIVY_APP_ID_FALLBACK = process.env.NEXT_PUBLIC_PRIVY_APP_ID ?? "";
 const PRIVY_CLIENT_ID_FALLBACK = process.env.NEXT_PUBLIC_PRIVY_CLIENT_ID ?? "";
 
 export function FrontdoorClient() {
+  if (!PRIVY_APP_ID_FALLBACK) {
+    return (
+      <main className="frontdoor-shell">
+        <section className="panel">
+          <h2>Privy Not Configured</h2>
+          <p className="hero-copy">
+            Set <code>NEXT_PUBLIC_PRIVY_APP_ID</code> to enable wallet authentication for frontdoor
+            launch.
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <PrivyProvider
+      appId={PRIVY_APP_ID_FALLBACK}
+      clientId={PRIVY_CLIENT_ID_FALLBACK || undefined}
+      config={{ loginMethods: ["wallet"] }}
+    >
+      <FrontdoorClientWithPrivy />
+    </PrivyProvider>
+  );
+}
+
+function FrontdoorClientWithPrivy() {
+  const {
+    ready: privyReady,
+    authenticated,
+    user,
+    login,
+    connectWallet,
+    getAccessToken
+  } = usePrivy();
+  const { wallets } = useWallets();
+  const { identityToken } = useIdentityToken();
+
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [bootstrapMessage, setBootstrapMessage] = useState<string>("Loading gateway configuration...");
   const [bootstrapTone, setBootstrapTone] = useState<LoaderTone>("ok");
@@ -119,8 +120,7 @@ export function FrontdoorClient() {
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const providerRef = useRef<EthereumProvider | null>(null);
-  const privyClientRef = useRef<PrivyClient | null>(null);
+  const connectedWalletRef = useRef<ConnectedWallet | null>(null);
 
   const privyRequired = Boolean(bootstrap?.require_privy);
   const launchBlocked = !bootstrap?.enabled || isLaunching;
@@ -184,6 +184,59 @@ export function FrontdoorClient() {
     setConfig((previous) => syncUserWalletForCustody(previous, walletAddress));
   }, [walletAddress]);
 
+  useEffect(() => {
+    if (!privyReady) {
+      setPrivyStatus("Initializing Privy...");
+      return;
+    }
+
+    if (!authenticated) {
+      connectedWalletRef.current = null;
+      setWalletAddress("");
+      setChainId("");
+      setPrivyUserId("");
+      setPrivyIdentityToken("");
+      setPrivyAccessToken("");
+      setPrivyStatus("Not authenticated");
+      return;
+    }
+
+    const connectedWallet = wallets[0] ?? null;
+    connectedWalletRef.current = connectedWallet;
+    setPrivyUserId(user?.id ?? "");
+    setPrivyIdentityToken(identityToken ?? "");
+
+    if (!connectedWallet) {
+      setWalletAddress("");
+      setChainId("");
+      setPrivyStatus("Authenticated (connect wallet)");
+      return;
+    }
+
+    setWalletAddress(connectedWallet.address.toLowerCase());
+    setChainId(normalizeWalletChainId(connectedWallet.chainId));
+    setPrivyStatus("Authenticated");
+
+    let cancelled = false;
+    void (async () => {
+      const accessToken = await getAccessToken().catch(() => null);
+      if (!cancelled) {
+        setPrivyAccessToken(accessToken ?? "");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authenticated,
+    getAccessToken,
+    identityToken,
+    privyReady,
+    user?.id,
+    wallets
+  ]);
+
   const updateField = useCallback(
     <K extends keyof FrontdoorFormState>(key: K, value: FrontdoorFormState[K]) => {
       setConfig((previous) => ({ ...previous, [key]: value }));
@@ -202,48 +255,39 @@ export function FrontdoorClient() {
     setIsConnecting(true);
 
     try {
-      if (!window.ethereum) {
-        throw new Error("No EVM wallet provider detected in this browser.");
-      }
-      providerRef.current = window.ethereum;
-
-      const accounts = (await window.ethereum.request({
-        method: "eth_requestAccounts"
-      })) as string[];
-
-      if (!Array.isArray(accounts) || !accounts[0]) {
-        throw new Error("Wallet provider did not return an account.");
+      if (!privyReady) {
+        throw new Error("Privy is still initializing. Retry in a moment.");
       }
 
-      const firstAddress = String(accounts[0]).trim();
-      if (!/^0x[a-fA-F0-9]{40}$/.test(firstAddress)) {
-        throw new Error("Wallet provider returned an invalid EVM address.");
+      if (!authenticated) {
+        setPrivyStatus("Open Privy modal and connect your wallet.");
+        login({ loginMethods: ["wallet"] });
+        return;
       }
 
-      const currentChainId = String(
-        (await window.ethereum.request({ method: "eth_chainId" })) ?? ""
+      const connectedWallet = wallets[0] ?? null;
+      if (!connectedWallet) {
+        setPrivyStatus("Open Privy modal and connect an Ethereum wallet.");
+        connectWallet();
+        return;
+      }
+      connectedWalletRef.current = connectedWallet;
+
+      const ensuredChainId = await ensureExpectedWalletChain(
+        connectedWallet,
+        config.hyperliquid_network
       );
-      const ensuredChainId = await ensureExpectedChain(window.ethereum, currentChainId);
 
-      setWalletAddress(firstAddress.toLowerCase());
+      setWalletAddress(connectedWallet.address.toLowerCase());
       setChainId(ensuredChainId);
-
-      if (privyRequired) {
-        setPrivyStatus("Authenticating with Privy SIWE...");
-        await authenticateWithPrivySiwe(
-          firstAddress,
-          ensuredChainId,
-          bootstrap,
-          window.location.hostname,
-          window.location.origin
-        );
-        setPrivyStatus("Authenticated");
-      } else {
-        setPrivyStatus("Privy optional");
-      }
+      setPrivyUserId(user?.id ?? "");
+      setPrivyIdentityToken(identityToken ?? "");
+      const accessToken = await getAccessToken().catch(() => null);
+      setPrivyAccessToken(accessToken ?? "");
+      setPrivyStatus("Authenticated");
     } catch (error) {
       setPrivyStatus("Authentication failed");
-      setWalletError(error instanceof Error ? error.message : "Wallet authentication failed.");
+      setWalletError(formatWalletError(error));
     } finally {
       setIsConnecting(false);
     }
@@ -333,20 +377,31 @@ export function FrontdoorClient() {
       setReadyVerifyUrl("");
       clearRedirect();
 
-      if (!walletAddress) {
-        setConfigError("Connect wallet first.");
+      const connectedWallet = connectedWalletRef.current ?? wallets[0] ?? null;
+      if (!connectedWallet) {
+        setConfigError("Connect an Ethereum wallet in Privy first.");
         return;
       }
+      let resolvedAccessToken = privyAccessToken;
       if (!bootstrap?.enabled) {
         setConfigError("Frontdoor flow is not enabled.");
         return;
       }
       if (privyRequired) {
+        if (!authenticated) {
+          setConfigError("Privy authentication is required.");
+          return;
+        }
         if (!privyUserId) {
           setConfigError("Privy authentication is required.");
           return;
         }
-        if (!privyIdentityToken && !privyAccessToken) {
+        resolvedAccessToken =
+          privyAccessToken || (await getAccessToken().catch(() => null)) || "";
+        if (resolvedAccessToken !== privyAccessToken) {
+          setPrivyAccessToken(resolvedAccessToken);
+        }
+        if (!privyIdentityToken && !resolvedAccessToken) {
           setConfigError("Privy token unavailable. Re-authenticate.");
           return;
         }
@@ -361,14 +416,23 @@ export function FrontdoorClient() {
       );
 
       try {
-        const parsedConfig = parseConfig(config, walletAddress);
+        const normalizedWalletAddress = connectedWallet.address.toLowerCase();
+        const ensuredChainId = await ensureExpectedWalletChain(
+          connectedWallet,
+          config.hyperliquid_network
+        );
+
+        setWalletAddress(normalizedWalletAddress);
+        setChainId(ensuredChainId);
+
+        const parsedConfig = parseConfig(config, normalizedWalletAddress);
 
         const challenge = await fetchJson<ChallengeResponse>("/api/frontdoor/challenge", {
           method: "POST",
           body: {
-            wallet_address: walletAddress,
+            wallet_address: normalizedWalletAddress,
             privy_user_id: normalizedPrivyId(privyUserId),
-            chain_id: parseChainId(chainId)
+            chain_id: parseChainId(ensuredChainId)
           }
         });
 
@@ -385,12 +449,7 @@ export function FrontdoorClient() {
           34
         );
 
-        const provider = providerRef.current;
-        if (!provider) {
-          throw new Error("Wallet provider unavailable for signing.");
-        }
-
-        const signature = await signMessage(provider, challenge.message, walletAddress);
+        const signature = await signMessage(connectedWallet, challenge.message);
 
         setLoadingPhase(
           "Signature accepted. Starting enclave provisioning...",
@@ -402,10 +461,10 @@ export function FrontdoorClient() {
           method: "POST",
           body: {
             session_id: challenge.session_id,
-            wallet_address: walletAddress,
+            wallet_address: normalizedWalletAddress,
             privy_user_id: normalizedPrivyId(privyUserId),
             privy_identity_token: optionalToken(privyIdentityToken),
-            privy_access_token: optionalToken(privyAccessToken),
+            privy_access_token: optionalToken(resolvedAccessToken),
             message: challenge.message,
             signature,
             config: parsedConfig
@@ -429,16 +488,17 @@ export function FrontdoorClient() {
     },
     [
       bootstrap?.enabled,
-      chainId,
+      authenticated,
       clearRedirect,
       config,
+      getAccessToken,
       privyAccessToken,
       privyIdentityToken,
       privyRequired,
       privyUserId,
       setLoadingPhase,
       startPolling,
-      walletAddress
+      wallets
     ]
   );
 
@@ -475,7 +535,7 @@ export function FrontdoorClient() {
           </label>
           <label>
             <span>Privy User ID</span>
-            <input type="text" value={privyUserId} readOnly placeholder="Will populate after SIWE auth" />
+            <input type="text" value={privyUserId} readOnly placeholder="Populates after Privy login" />
           </label>
           <label>
             <span>Privy Auth Status</span>
@@ -492,12 +552,12 @@ export function FrontdoorClient() {
             {isConnecting
               ? "Connecting..."
               : privyRequired
-              ? "Connect Wallet And Authenticate With Privy"
+              ? "Connect With Privy"
               : "Connect Wallet"}
           </button>
         </div>
         <p className="hint">
-          This runs wallet connection and Privy SIWE authentication before enclave launch.
+          This opens Privy wallet connect and uses the connected wallet for challenge signing.
         </p>
         {walletError ? <div className="error-text">{walletError}</div> : null}
       </section>
@@ -695,6 +755,7 @@ export function FrontdoorClient() {
                 value={config.operator_wallet_address}
                 onChange={(event) => updateField("operator_wallet_address", event.target.value)}
                 placeholder="0x..."
+                autoComplete="username"
               />
             </label>
             <label>
@@ -704,6 +765,7 @@ export function FrontdoorClient() {
                 onChange={(event) => updateField("user_wallet_address", event.target.value)}
                 readOnly={config.custody_mode === "user_wallet" || config.custody_mode === "dual_mode"}
                 placeholder="0x..."
+                autoComplete="username"
               />
             </label>
             <label>
@@ -712,6 +774,7 @@ export function FrontdoorClient() {
                 value={config.vault_address}
                 onChange={(event) => updateField("vault_address", event.target.value)}
                 placeholder="0x..."
+                autoComplete="username"
               />
             </label>
             <label>
@@ -751,6 +814,7 @@ export function FrontdoorClient() {
               <span>Gateway Auth Key</span>
               <input
                 type="password"
+                autoComplete="new-password"
                 minLength={16}
                 maxLength={128}
                 value={config.gateway_auth_key}
@@ -763,6 +827,7 @@ export function FrontdoorClient() {
               <span>EigenCloud Auth Key (optional)</span>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={config.eigencloud_auth_key}
                 onChange={(event) => updateField("eigencloud_auth_key", event.target.value)}
               />
@@ -963,328 +1028,100 @@ export function FrontdoorClient() {
       ) : null}
     </main>
   );
-
-  async function authenticateWithPrivySiwe(
-    currentWalletAddress: string,
-    currentChainId: string,
-    bootstrapConfig: BootstrapResponse | null,
-    hostname: string,
-    origin: string
-  ) {
-    const privyClient = await getPrivyClient(bootstrapConfig);
-    const chainNumber = parseChainId(currentChainId);
-
-    if (!chainNumber) {
-      throw new Error("Chain ID unavailable for Privy SIWE auth.");
-    }
-
-    const existing = await privyClient.user.get().catch(() => null);
-    if (existing?.user && userHasWallet(existing.user, currentWalletAddress)) {
-      await hydratePrivyState(existing.user, privyClient);
-      return;
-    }
-
-    if (existing?.user) {
-      await privyClient.auth.logout().catch(() => null);
-    }
-
-    const walletCandidates = buildSiweWalletCandidates(currentWalletAddress, chainNumber);
-    const domain = resolveSiweDomain(hostname);
-    let lastError: unknown = null;
-
-    for (const walletCandidate of walletCandidates) {
-      try {
-        const init = await privyClient.auth.siwe.init(walletCandidate, domain, origin);
-        const signedLogin = await loginWithSiweSignatureRetries(
-          privyClient,
-          walletCandidate,
-          init.message,
-          currentWalletAddress
-        );
-        if (signedLogin?.user) {
-          await hydratePrivyState(signedLogin.user, privyClient);
-          return;
-        }
-      } catch (error) {
-        lastError = error;
-        if (!isInvalidSiweError(error)) {
-          throw error;
-        }
-      }
-    }
-
-    if (lastError instanceof Error) {
-      throw lastError;
-    }
-
-    throw new Error("Privy SIWE authentication failed.");
-  }
-
-  async function hydratePrivyState(user: PrivyUser, client: PrivyClient) {
-    if (!user.id) {
-      throw new Error("Privy SIWE authentication did not return a user id.");
-    }
-
-    setPrivyUserId(user.id);
-    const [identityToken, accessToken] = await Promise.all([
-      client.getIdentityToken().catch(() => null),
-      client.getAccessToken().catch(() => null)
-    ]);
-
-    const normalizedIdentityToken = identityToken ?? "";
-    const normalizedAccessToken = accessToken ?? "";
-    setPrivyIdentityToken(normalizedIdentityToken);
-    setPrivyAccessToken(normalizedAccessToken);
-
-    if (!normalizedIdentityToken && !normalizedAccessToken) {
-      throw new Error("Privy token retrieval failed. Please retry authentication.");
-    }
-  }
-
-  async function getPrivyClient(bootstrapConfig: BootstrapResponse | null): Promise<PrivyClient> {
-    if (privyClientRef.current) {
-      return privyClientRef.current;
-    }
-
-    const appId = bootstrapConfig?.privy_app_id || PRIVY_APP_ID_FALLBACK;
-    if (!appId) {
-      throw new Error("Privy app id is not configured.");
-    }
-
-    const privyModule = await import("@privy-io/js-sdk-core");
-    const Privy = privyModule.default as unknown as {
-      new (args: {
-        appId: string;
-        clientId?: string;
-        storage: unknown;
-      }): PrivyClient;
-    };
-
-    const storage = new privyModule.LocalStorage();
-    const client = new Privy({
-      appId,
-      clientId: bootstrapConfig?.privy_client_id || PRIVY_CLIENT_ID_FALLBACK || undefined,
-      storage
-    });
-
-    await client.initialize();
-    privyClientRef.current = client;
-    return client;
-  }
 }
 
-async function ensureExpectedChain(provider: EthereumProvider, chainId: string): Promise<string> {
-  const expected = requiredChainIdForHost(window.location.hostname);
+async function ensureExpectedWalletChain(
+  wallet: ConnectedWallet,
+  runtimeNetwork: FrontdoorFormState["hyperliquid_network"]
+): Promise<string> {
+  const expected =
+    requiredChainIdForHost(window.location.hostname) ?? getExpectedChainForRuntime(runtimeNetwork);
+  const currentChainId = normalizeWalletChainId(wallet.chainId);
+
   if (!expected) {
-    return chainId;
+    return currentChainId;
   }
 
-  const current = parseChainId(chainId);
+  const current = parseChainId(currentChainId);
   if (current === expected) {
-    return chainId;
+    return currentChainId;
   }
 
-  await switchChain(provider, expected);
+  await wallet.switchChain(expected);
+  const provider = (await wallet.getEthereumProvider()) as EthereumProvider;
   const switched = String((await provider.request({ method: "eth_chainId" })) ?? "");
-  if (parseChainId(switched) !== expected) {
+  const normalizedSwitched = normalizeWalletChainId(switched);
+  if (parseChainId(normalizedSwitched) !== expected) {
     throw new Error(`Wallet must be connected to chain ${expected} for this gateway.`);
   }
 
-  return switched;
+  return normalizedSwitched;
 }
 
-async function switchChain(provider: EthereumProvider, chainId: number): Promise<void> {
-  const hexChainId = `0x${chainId.toString(16)}`;
-
-  try {
-    await provider.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: hexChainId }]
-    });
-    return;
-  } catch (error) {
-    const code = Number((error as { code?: unknown })?.code);
-    if (code !== 4902 || chainId !== 11155111) {
-      throw error;
-    }
+function getExpectedChainForRuntime(
+  runtimeNetwork: FrontdoorFormState["hyperliquid_network"]
+): number | null {
+  if (runtimeNetwork === "mainnet") {
+    return 1;
   }
-
-  await provider.request({
-    method: "wallet_addEthereumChain",
-    params: [
-      {
-        chainId: "0xaa36a7",
-        chainName: "Sepolia",
-        nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
-        rpcUrls: ["https://rpc.sepolia.org"],
-        blockExplorerUrls: ["https://sepolia.etherscan.io"]
-      }
-    ]
-  });
+  if (runtimeNetwork === "testnet") {
+    return 11155111;
+  }
+  return null;
 }
 
-async function signMessage(
-  provider: EthereumProvider,
-  message: string,
-  walletAddress: string
-): Promise<string> {
-  const attempts = buildPersonalSignParamAttempts(message, walletAddress);
-  let lastError: unknown = null;
-
-  for (const params of attempts) {
-    try {
-      const signature = await provider.request({
-        method: "personal_sign",
-        params
-      });
-      if (typeof signature === "string" && signature.length) {
-        return signature;
-      }
-    } catch (error) {
-      lastError = error;
-    }
+function normalizeWalletChainId(value: string | null | undefined): string {
+  const normalized = String(value ?? "").trim();
+  if (!normalized) {
+    return "";
   }
 
-  if (lastError instanceof Error) {
-    throw new Error(lastError.message);
+  if (normalized.startsWith("eip155:")) {
+    const parsedCaip = parseChainId(normalized.slice("eip155:".length));
+    return parsedCaip ? String(parsedCaip) : "";
   }
-  throw new Error("Wallet signature failed.");
+
+  const parsed = parseChainId(normalized);
+  if (parsed) {
+    return String(parsed);
+  }
+
+  return normalized;
 }
 
-async function loginWithSiweSignatureRetries(
-  privyClient: PrivyClient,
-  wallet: Record<string, string | undefined>,
-  message: string,
-  walletAddress: string
-): Promise<{ user?: PrivyUser }> {
-  const provider = window.ethereum;
-  if (!provider) {
-    throw new Error("Wallet provider unavailable for SIWE signature.");
+async function signMessage(wallet: ConnectedWallet, message: string): Promise<string> {
+  const signature = await wallet.sign(message);
+  if (typeof signature !== "string" || !signature.length) {
+    throw new Error("Wallet signature failed.");
   }
-
-  let lastError: unknown = null;
-  for (const params of buildPersonalSignParamAttempts(message, walletAddress)) {
-    try {
-      const signature = await provider.request({
-        method: "personal_sign",
-        params
-      });
-      if (!signature || typeof signature !== "string") {
-        continue;
-      }
-      return await privyClient.auth.siwe.loginWithSiwe(signature, wallet, message);
-    } catch (error) {
-      lastError = error;
-      if (!isInvalidSiweError(error)) {
-        throw error;
-      }
-    }
-  }
-
-  if (lastError instanceof Error) {
-    throw lastError;
-  }
-
-  throw new Error("Invalid SIWE message and/or signature");
+  return signature;
 }
 
-function buildSiweWalletCandidates(walletAddress: string, chainNumber: number) {
-  const walletClientType = inferWalletClientType(window.ethereum);
-  const base = {
-    address: walletAddress,
-    connectorType: "injected"
-  };
-
-  const candidates = [
-    {
-      ...base,
-      chainId: `eip155:${chainNumber}`,
-      walletClientType
-    },
-    {
-      ...base,
-      chainId: String(chainNumber),
-      walletClientType
-    },
-    {
-      ...base,
-      chainId: `eip155:${chainNumber}`,
-      connectorType: undefined,
-      walletClientType: undefined
-    }
-  ];
-
-  const deduped: Array<Record<string, string | undefined>> = [];
-  const seen = new Set<string>();
-
-  for (const candidate of candidates) {
-    const key = JSON.stringify({
-      chainId: candidate.chainId,
-      walletClientType: candidate.walletClientType,
-      connectorType: candidate.connectorType
-    });
-
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    deduped.push(candidate);
-  }
-
-  return deduped;
-}
-
-function inferWalletClientType(provider: EthereumProvider | undefined): string | undefined {
-  if (!provider) {
-    return undefined;
-  }
-  if (provider.isMetaMask) {
-    return "metamask";
-  }
-  if (provider.isCoinbaseWallet) {
-    return "coinbase_wallet";
-  }
-  if (provider.isBraveWallet) {
-    return "brave_wallet";
-  }
-  return undefined;
-}
-
-function buildPersonalSignParamAttempts(message: string, address: string): string[][] {
-  const hexMessage = toHexUtf8(message);
-  return [
-    [hexMessage, address],
-    [message, address],
-    [address, hexMessage],
-    [address, message]
-  ];
-}
-
-function resolveSiweDomain(hostname: string): string {
-  const normalized = String(hostname ?? "").trim();
-  if (normalized.length) {
-    return normalized;
-  }
-  return String(window.location.host).trim();
-}
-
-function userHasWallet(user: PrivyUser, walletAddress: string): boolean {
-  const target = walletAddress.toLowerCase();
-  return (user.linked_accounts ?? []).some((linkedAccount) => {
-    if (linkedAccount.type !== "wallet" || linkedAccount.chain_type !== "ethereum") {
-      return false;
-    }
-    return String(linkedAccount.address ?? "").toLowerCase() === target;
-  });
-}
-
-function isInvalidSiweError(error: unknown): boolean {
-  const message = String((error as { message?: unknown })?.message ?? error ?? "").toLowerCase();
-  return (
-    message.includes("invalid siwe message") ||
-    message.includes("invalid siwe") ||
-    message.includes("and/or signature")
+function isUserRejectedSignatureError(error: unknown): boolean {
+  const code = Number(
+    (error as { code?: unknown; status?: unknown; response?: { status?: unknown } })?.code ??
+      (error as { status?: unknown })?.status ??
+      (error as { response?: { status?: unknown } })?.response?.status ??
+      NaN
   );
+
+  if (code === 4001) {
+    return true;
+  }
+
+  const message = String((error as { message?: unknown })?.message ?? error ?? "").toLowerCase();
+  return message.includes("user rejected") || message.includes("rejected the request");
+}
+
+function formatWalletError(error: unknown): string {
+  const raw =
+    error instanceof Error ? error.message : String(error ?? "Wallet authentication failed.");
+
+  if (isUserRejectedSignatureError(error)) {
+    return "Wallet request rejected by user.";
+  }
+
+  return raw || "Wallet authentication failed.";
 }
 
 function normalizedPrivyId(value: string): string | null {

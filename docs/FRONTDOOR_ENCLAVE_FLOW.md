@@ -177,17 +177,16 @@ Additional enforcement:
 - `GATEWAY_FRONTDOOR_REQUIRE_PRIVY=true` requires `GATEWAY_FRONTDOOR_PRIVY_APP_ID` to be set; otherwise launch is blocked.
 - `POST /api/frontdoor/verify` cryptographically recovers signer address from the EIP-191 signed challenge and rejects mismatches.
 
-## SIWE Compatibility Notes
+## Privy Wallet Connect Notes
 
-Frontdoor SIWE auth now uses defensive client-side retries to reduce wallet/provider incompatibilities:
+Frontdoor now relies on Privy React auth for wallet login/connect, then uses the connected wallet to sign the launch challenge.
 
-- Resolves SIWE domain from `window.location.hostname` (fallback `window.location.host`).
-- Tries wallet descriptors with both `eip155:<chainId>` and numeric `<chainId>` formats.
-- Signs with `personal_sign` across both payload encodings (UTF-8 hex and plain text) and both argument orders (`[message, address]` and `[address, message]`).
-- Clears stale Privy sessions before re-auth when the active Privy user does not own the connected wallet.
+- Auth flow is initiated with Privy modal wallet connect/login.
+- Wallet signatures for `/api/frontdoor/challenge` are executed via the connected Privy wallet (`wallet.sign`).
+- Chain enforcement still applies before challenge signing (`mainnet` => `1`, `testnet` => `11155111`, host override when configured).
 
-If users still see `Invalid SIWE message and/or signature`, verify:
+If wallet auth fails, verify:
 
-- Privy app allowlist includes the exact gateway domain in use.
-- The connected wallet account matches the expected signer account.
-- Browser wallet extension is not rewriting/transforming SIWE messages.
+- Privy app allowlist includes the exact deployment domain in use.
+- A single EVM extension wallet is active for the domain if using injected wallets.
+- The connected wallet account matches the intended signer account.
