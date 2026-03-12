@@ -699,10 +699,7 @@ async fn execute_provision_command(
         ),
     ];
 
-    let mut cmd = template.to_string();
-    for (placeholder, env_key, _) in &replacements {
-        cmd = cmd.replace(placeholder, &format!("${{{env_key}}}"));
-    }
+    let cmd = render_provision_command_template(template, &replacements);
 
     let mut command = Command::new("/bin/sh");
     command.arg("-c").arg(cmd);
@@ -732,6 +729,26 @@ async fn execute_provision_command(
     };
 
     Ok(result)
+}
+
+fn render_provision_command_template(
+    template: &str,
+    replacements: &[(&str, &str, String)],
+) -> String {
+    let mut cmd = template.to_string();
+    for (placeholder, env_key, _) in replacements {
+        // Expand quoted placeholders safely. Users are expected to quote placeholders in
+        // command templates, and single-quoted shell strings do not expand variables.
+        let single_quoted = format!("'{placeholder}'");
+        let double_quoted = format!("\"{placeholder}\"");
+        let shell_expanded_quoted = format!("\"${{{env_key}}}\"");
+        let shell_expanded = format!("${{{env_key}}}");
+
+        cmd = cmd.replace(&single_quoted, &shell_expanded_quoted);
+        cmd = cmd.replace(&double_quoted, &shell_expanded_quoted);
+        cmd = cmd.replace(placeholder, &shell_expanded);
+    }
+    cmd
 }
 
 fn load_wallet_store(path: &PathBuf) -> Result<WalletSessionStore, String> {
@@ -1346,6 +1363,37 @@ mod tests {
         let result = execute_provision_output(plain, None).expect("plain url");
         assert_eq!(result.instance_url, "https://foo.example/path");
         assert!(result.verify_url.is_none());
+    }
+
+    #[test]
+    fn render_provision_template_expands_quoted_placeholders() {
+        let replacements = vec![
+            (
+                "{wallet_address}",
+                "LIQUIDCLAW_FRONTDOOR_WALLET_ADDRESS",
+                "0xabc".to_string(),
+            ),
+            (
+                "{session_id}",
+                "LIQUIDCLAW_FRONTDOOR_SESSION_ID",
+                "session-123".to_string(),
+            ),
+            (
+                "{config_b64}",
+                "LIQUIDCLAW_FRONTDOOR_CONFIG_B64",
+                "eyJmb28iOiJiYXIifQ".to_string(),
+            ),
+        ];
+
+        let template = "/app/scripts/provision-user-ecloud.sh --wallet '{wallet_address}' --session \"{session_id}\" --config {config_b64}";
+        let rendered = render_provision_command_template(template, &replacements);
+
+        assert!(rendered.contains("--wallet \"${LIQUIDCLAW_FRONTDOOR_WALLET_ADDRESS}\""));
+        assert!(rendered.contains("--session \"${LIQUIDCLAW_FRONTDOOR_SESSION_ID}\""));
+        assert!(rendered.contains("--config ${LIQUIDCLAW_FRONTDOOR_CONFIG_B64}"));
+        assert!(!rendered.contains("'{wallet_address}'"));
+        assert!(!rendered.contains("\"{session_id}\""));
+        assert!(!rendered.contains("{config_b64}"));
     }
 
     fn sample_user_config(wallet: &str) -> FrontdoorUserConfig {

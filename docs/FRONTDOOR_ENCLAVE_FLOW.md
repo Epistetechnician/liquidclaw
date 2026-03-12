@@ -81,10 +81,20 @@ Placeholder substitution hardening:
 Example:
 
 ```bash
+LIBSQL_PATH=/home/liquidclaw/.liquidclaw/liquidclaw.db
+VERIFICATION_FALLBACK_CHAIN_PATH=/home/liquidclaw/.liquidclaw/receipts/receipt-chain.ndjson
 ECLOUD_FRONTDOOR_IMAGE_REF=docker.io/your-org/liquidclaw:latest
 ECLOUD_FRONTDOOR_ENV_FILE=/app/deploy/ecloud-instance.env
 GATEWAY_FRONTDOOR_PROVISION_COMMAND=/app/scripts/provision-user-ecloud.sh --wallet '{wallet_address}' --session '{session_id}' --config '{config_b64}'
 ```
+
+Runtime image requirements:
+
+- Package `/app/scripts/provision-user-ecloud.sh` inside the runtime image.
+- Package `/app/deploy/ecloud-instance.env` inside the runtime image.
+- Ensure `ecloud` CLI is available in `PATH` for `provision-user-ecloud.sh`.
+- Ensure `curl` is available in `PATH` for per-user settings import health checks.
+- Ensure data paths used by the runtime are writable by the non-root `liquidclaw` user.
 
 The bundled provisioner script also:
 

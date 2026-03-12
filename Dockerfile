@@ -30,11 +30,17 @@ RUN cargo build --release --bin liquidclaw
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3 \
+    bash ca-certificates curl libssl3 nodejs npm \
+    && npm install -g @layr-labs/ecloud-cli \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/target/release/liquidclaw /usr/local/bin/liquidclaw
 COPY --from=builder /app/migrations /app/migrations
+COPY scripts/provision-user-ecloud.sh /app/scripts/provision-user-ecloud.sh
+COPY deploy/ecloud-instance.env /app/deploy/ecloud-instance.env
+
+RUN chmod 755 /app/scripts/provision-user-ecloud.sh \
+    && chmod 644 /app/deploy/ecloud-instance.env
 
 # Non-root user
 RUN useradd -m -u 1000 -s /bin/bash liquidclaw

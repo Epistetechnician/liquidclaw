@@ -211,7 +211,10 @@ deploy_args=(
   --skip-profile
 )
 
-deploy_output="$(ecloud "${deploy_args[@]}" 2>&1)" || {
+# Frontdoor provisioning must be non-interactive. ecloud CLI prompts for
+# verifiable-source mode when stdin is a TTY; force an explicit "No" and run
+# from /tmp so local Dockerfile auto-detection does not trigger extra prompts.
+deploy_output="$( (cd /tmp && printf 'n\n' | ecloud "${deploy_args[@]}") 2>&1 )" || {
   echo "$deploy_output" >&2
   exit 1
 }
